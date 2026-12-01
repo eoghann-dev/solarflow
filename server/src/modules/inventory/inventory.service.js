@@ -2,6 +2,11 @@ import { prisma } from "../../../lib/prisma.js";
 import { HttpError } from "../../errors.js";
 import { parsePagination } from "../../lib/pagination.js";
 import * as activityService from "../activity/activity.service.js";
+import { serializeProduct } from "../products/products.service.js";
+import {
+    allocateReservations,
+    normalizeProductIds,
+} from "./reservationAllocator.js";
 
 /**
  * The documented `MovementType` values from the Prisma schema.
@@ -468,6 +473,28 @@ export function buildStockInReason(reference, notes) {
     return [reference, notes].filter(Boolean).join(" — ") || null;
 }
 
+/**
+ * Re-read the product after allocation so the response reflects the final
+ * counters rather than the intermediate state captured by the movement.
+ */
+async function readProductState(tx, productId) {
+    const product = await tx.product.findUnique({
+        where: { id: productId },
+        select: {
+            id: true,
+            name: true,
+            sku: true,
+            onHand: true,
+            reserved: true,
+        },
+    });
+
+    return {
+        ...product,
+        available: Number(product.onHand) - Number(product.reserved),
+    };
+}
+
 export async function stockIn(input) {
     const data = validateStockInInput(input);
     const reason = buildStockInReason(data.reference, data.notes);
@@ -500,9 +527,14 @@ export async function stockIn(input) {
             },
         });
 
+        // A receipt can satisfy outstanding approved-invoice demand, so the
+        // allocator runs in the same transaction as the stock write.
+        const allocation = await allocateReservations(tx, applied.product.id);
+
         return {
             movement: serializeMovement(applied.movement),
-            product: applied.product,
+            product: await readProductState(tx, applied.product.id),
+            allocation,
         };
     });
 }
@@ -539,11 +571,73 @@ export async function adjustStock(input) {
             },
         });
 
+        // Only a positive adjustment adds availability that can satisfy
+        // outstanding approved-invoice demand.
+        const allocation =
+            data.delta > 0
+                ? await allocateReservations(tx, applied.product.id)
+                : { allocated: [], remainingShortages: [] };
+
         return {
             movement: serializeMovement(applied.movement),
-            product: applied.product,
+            product: await readProductState(tx, applied.product.id),
+            allocation,
         };
     });
+}
+
+/**
+ * Low-stock rule: an alert requires a non-zero threshold and availability at
+ * or below it. A threshold of `0` disables alerts for the product.
+ */
+export function isLowStock(product) {
+    const threshold = Number(product?.lowStockThreshold ?? 0);
+
+    if (threshold <= 0) return false;
+
+    const available =
+        Number(product?.onHand ?? 0) - Number(product?.reserved ?? 0);
+
+    return available <= threshold;
+}
+
+/**
+ * Read-only low-stock alert list. Products are serialized exactly like the
+ * product list so the client can reuse the same availability/badge fields.
+ */
+export async function listAlerts() {
+    const products = await prisma.product.findMany({
+        where: { lowStockThreshold: { gt: 0 } },
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+    });
+
+    const items = products.filter(isLowStock).map(serializeProduct);
+
+    return { items, total: items.length };
+}
+
+/**
+ * Validate the optional manual-allocation payload. Omitting `productIds`
+ * allocates every product; a single id or an array restricts the run.
+ */
+export function validateAllocationInput(input) {
+    if (input === undefined || input === null) {
+        return { productIds: null };
+    }
+
+    assertObject(input, "Allocation payload");
+
+    return { productIds: normalizeProductIds(input.productIds) };
+}
+
+/**
+ * Idempotent manual allocation. The allocator derives demand from what is
+ * already reserved, so rerunning only reserves newly available stock.
+ */
+export async function allocateInventoryReservations(input) {
+    const { productIds } = validateAllocationInput(input);
+
+    return prisma.$transaction((tx) => allocateReservations(tx, productIds));
 }
 
 function normalizeDateFilter(value, field, { endOfDay = false } = {}) {

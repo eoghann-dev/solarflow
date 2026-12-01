@@ -320,17 +320,23 @@ describe("allocateReservations", () => {
 
         await prisma.$transaction((tx) => allocateReservations(tx));
 
-        await stockIn({ productId: product.id, quantity: 3 });
+        // Receiving stock now runs the allocator automatically, so the oldest
+        // outstanding demand is served in the same transaction as the receipt.
+        const receipt = await stockIn({ productId: product.id, quantity: 3 });
+
+        expect(receipt.allocation.allocated).toEqual([
+            expect.objectContaining({
+                invoiceId: secondInvoice.id,
+                quantity: 3,
+            }),
+        ]);
+        expect(receipt.allocation.remainingShortages).toEqual([]);
 
         const result = await prisma.$transaction((tx) =>
             allocateReservations(tx),
         );
 
-        expect(result.allocated).toHaveLength(1);
-        expect(result.allocated[0]).toMatchObject({
-            invoiceId: secondInvoice.id,
-            quantity: 3,
-        });
+        expect(result.allocated).toHaveLength(0);
         expect(result.remainingShortages).toEqual([]);
 
         const storedProduct = await prisma.product.findUniqueOrThrow({

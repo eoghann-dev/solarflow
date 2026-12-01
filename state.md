@@ -20,7 +20,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M1 — Foundation & Authentication** — complete (T01–T08 complete).
 
-**M2 — Products & Inventory** — in progress (T09–T11 complete).
+**M2 — Products & Inventory** — in progress (T09–T12 complete).
 
 ## Current development status
 
@@ -37,8 +37,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T09` is complete: the product module provides CRUD, derived availability, search and low-stock filters, pagination, stock-counter edit protection, and reference-safe deletion, with unit and disposable-database Supertest coverage.
 - `T10` is complete: `inventoryService` applies all seven documented movement effects transactionally; stock-in and signed adjustments append ledger rows and activity events; movement history supports product/type/date filters and pagination; invalid adjustments return `409 INVALID_STATE` without writing.
 - `T11` is complete: `reservationAllocator.allocateReservations(tx, productIds?)` reserves approved invoice items FIFO, supports partial reservations and shortages, is idempotent, writes `RESERVE` movements and `INVENTORY_RESERVATION` activity events, and guards against concurrent double-reservation.
+- `T12` is complete: `GET /api/inventory/alerts` reports products whose non-zero threshold is at or above availability; `POST /api/inventory/reservations/allocate` exposes the idempotent allocator with an optional product filter; stock-in and positive adjustments now invoke the allocator in the same transaction.
 - The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth is the first live API slice; the dashboard summary begins with `T37`.
-- Next ticket: `T12` (inventory alerts and allocation API).
+- Next ticket: `T13` (inventory frontend).
 
 ## Status legend
 
@@ -271,7 +272,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 **Notes / decisions:**
 - Counter writes use an optimistic `updateMany` guarded by the counters that were read; a concurrent change returns `409 CONFLICT` instead of silently overwriting stock. This is covered by a unit test.
 - The stock-in payload's `reference` and `notes` are combined into the ledger's free-text `reason` (the schema has no separate columns) and retained individually in the activity metadata.
-- Stock-in and positive adjustments do **not** invoke the reservation allocator yet. `T12` explicitly wires the allocator into those operations after `T11` defines it, so T10 keeps allocation out of scope.
+- Stock-in and positive adjustments did **not** invoke the reservation allocator at T10 time. `T12` explicitly wires the allocator into those operations after `T11` defines it, so T10 keeps allocation out of scope; T12 completed that wiring.
 - Extracted the shared pagination parser to `server/src/lib/pagination.js`; `products.service` re-exports it for compatibility, and the existing product suites still pass.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
@@ -295,8 +296,29 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `allocateReservations` requires a caller-provided Prisma transaction client and never opens its own transaction; a failed caller transaction leaves no product, invoice-item, movement, or activity writes.
 - `planAllocations` is pure and assumes the query already applied FIFO ordering and the product filter; it is exported for focused unit testing.
 - The allocator writes reservation ledger rows through `inventoryService.applyMovement`, keeping the seven documented movement effects in one place.
-- `T12` will wire the allocator into stock-in, positive adjustments, and `POST /api/inventory/reservations/allocate`. Because the allocator imports `applyMovement` from `inventory.service`, adding the reverse import in T12 creates an ES-module cycle; function declarations make this safe in ESM, but T12 should keep the allocation call at the service boundary and verify the full suite.
+- `T12` will wire the allocator into stock-in, positive adjustments, and `POST /api/inventory/reservations/allocate`. Because the allocator imports `applyMovement` from `inventory.service`, adding the reverse import in T12 creates an ES-module cycle; function declarations make this safe in ESM, but T12 should keep the allocation call at the service boundary and verify the full suite. (Completed: T12 keeps the call at the service boundary and the full suite passes.)
 - Lint was run with the pre-existing workaround of temporarily exposing `client/node_modules` at the repository root (removed afterwards); no source-level lint issue was found.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T12 — Inventory alerts and allocation API
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `GET /api/inventory/alerts` returning `{ items, total }`. Alerts require `lowStockThreshold > 0` and `available = onHand - reserved <= lowStockThreshold`; a zero threshold disables alerts. Items use the product-list serializer, so they include `available`, `lowStockThreshold`, and `isLowStock`.
+- Added `POST /api/inventory/reservations/allocate`, which runs `reservationAllocator.allocateReservations` in a transaction and returns `{ allocated, remainingShortages }`. The optional `{ productIds }` filter accepts a single id, a string id, or an array; duplicates are removed and an empty array is a no-op.
+- Allocation payload validation rejects zero, negative, fractional, and non-numeric ids (including invalid entries inside an array) with `400 VALIDATION_ERROR`; a non-object payload is also rejected. Rejected requests write no reservations or movements.
+- `stockIn` now invokes the allocator in the receipt transaction, and `adjustStock` invokes it only when `delta > 0`. Both responses include the allocation result and re-read the product so `product.onHand/reserved/available` reflect post-allocation counters.
+- Manual allocation is idempotent: a second call without new stock returns `allocated: []`, keeps the same `remainingShortages`, and writes no additional movements or activity.
+- `server/tests/inventory.test.js` now has 39 tests (16 new) covering alert boundaries (below, equal, above, threshold `0`, zero availability, availability vs. on-hand), FIFO manual allocation, shortages, idempotency, the product filter, empty-filter no-op, payload validation, auto-allocation after stock-in and positive adjustments, no allocation after a negative adjustment, and auth on both new routes.
+- `server/tests/inventory.unit.test.js` now has 53 tests (4 new) covering the pure low-stock rule and allocation-payload normalization.
+- Updated the existing allocator "new stock" test because stock-in now allocates automatically; the test asserts the receipt's allocation and verifies that a follow-up allocator run is a no-op with unchanged counters.
+- `server`: `npm run lint` passed; `npm test` passed (15 files, 282 tests).
+
+**Notes / decisions:**
+- The allocator and `inventory.service` import each other. `inventory.service` imports `allocateReservations`/`normalizeProductIds`; the allocator imports `applyMovement`. The ESM function declarations are hoisted, so the cycle is safe, and the full suite covers the runtime path.
+- The optional `productIds` filter is an additive convenience beyond the documented no-body allocation; the response contract remains `{ allocated, remainingShortages }`.
+- Allocation runs after the receipt/adjustment activity event, so the feed shows the stock operation followed by any reservations it enabled.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
 ## In-progress tickets
@@ -328,7 +350,7 @@ None.
 | T09 | Product CRUD backend | `[x]` |
 | T10 | Inventory ledger and stock operations | `[x]` |
 | T11 | Reservation allocator deep module | `[x]` |
-| T12 | Inventory alerts and allocation API | `[ ]` |
+| T12 | Inventory alerts and allocation API | `[x]` |
 | T13 | Inventory frontend | `[ ]` |
 | T14 | Inventory end-to-end verification | `[ ]` |
 
@@ -454,7 +476,7 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T11` are complete; M1 is closed and M2 is in progress. Start with `T12`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T12` are complete; M1 is closed and M2 is in progress. Start with `T13`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -478,3 +500,5 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-01 | Completed `T07`: hardened `services/api.js` with credentialed JSON requests, normalized `ApiError`s, non-JSON/empty-response safety, status fallbacks, and production `VITE_API_URL` handling; added 11 unit tests, a 3-check live HTTP integration suite, and verified the Vite `/api` proxy with login/me/logout cookies. Updated client environment documentation. Lint, tests, and build pass. |
 | 2026-12-01 | Completed `T08`: verified the full authentication slice against a disposable PostgreSQL database with 91 server tests, 20 client tests, lint, and a production build; ran a 17-check headless-Chrome smoke test through the Vite proxy and real Express API; proved session persistence across a real server process restart. Added `docs/verification/T08-authentication.md` and closed M1. No application changes were required. |
 | 2026-12-01 | Completed `T10`: added the append-only inventory ledger service covering all seven movement effects, stock-in and adjustment endpoints with transactional activity events, movement listing with product/type/date filters and pagination, invariant enforcement, and optimistic concurrency guards. Extracted shared pagination and added 49 unit plus 23 disposable-PostgreSQL tests. Server lint and all 231 tests pass. Also recorded the existing `T09` completion for ledger consistency. |
+| 2026-12-02 | Completed `T11`: added the transaction-safe FIFO reservation allocator with partial reservations, shortage reporting, idempotency, and optimistic conflict guards, plus 23 unit and 8 disposable-PostgreSQL tests. Server lint and all 262 tests passed. |
+| 2026-12-02 | Completed `T12`: added low-stock alerts and the idempotent manual allocation API, and wired the allocator into stock-in and positive adjustments. Added 16 Supertest and 4 unit tests, updated the allocator test for automatic allocation after stock-in, and confirmed server lint plus all 282 tests pass. |

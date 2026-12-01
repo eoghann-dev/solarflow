@@ -51,6 +51,42 @@ async function createProduct(overrides = {}) {
     return response.body;
 }
 
+let invoiceCounter = 0;
+
+async function createApprovedInvoice({
+    approvedAt = new Date("2026-12-01T08:00:00Z"),
+} = {}) {
+    invoiceCounter += 1;
+
+    const customer = await prisma.customer.create({
+        data: {
+            name: `Customer ${invoiceCounter}`,
+            address: "1 Main Street",
+        },
+    });
+
+    return prisma.invoice.create({
+        data: {
+            number: `INV-2026-${String(invoiceCounter).padStart(4, "0")}`,
+            customerId: customer.id,
+            status: "APPROVED",
+            approvedAt,
+        },
+    });
+}
+
+function createInvoiceItem(invoice, product, quantity) {
+    return prisma.invoiceItem.create({
+        data: {
+            invoiceId: invoice.id,
+            productId: product.id,
+            nameSnapshot: product.name,
+            quantity,
+            unitPrice: "180.00",
+        },
+    });
+}
+
 async function clearBusinessData() {
     await prisma.warranty.deleteMany();
     await prisma.installationItem.deleteMany();
@@ -123,6 +159,8 @@ describe("inventory route authentication", () => {
                 .post("/api/inventory/adjustments")
                 .send({ productId: 1, delta: -1, reason: "Recount" }),
             request(app).get("/api/inventory/movements"),
+            request(app).get("/api/inventory/alerts"),
+            request(app).post("/api/inventory/reservations/allocate").send({}),
         ]);
 
         for (const response of responses) {
@@ -588,5 +626,489 @@ describe("GET /api/inventory/movements", () => {
         }
 
         expect(await prisma.inventoryMovement.count()).toBe(1);
+    });
+});
+
+describe("GET /api/inventory/alerts", () => {
+    it("returns only products at or below a non-zero threshold", async () => {
+        const below = await createProduct({
+            name: "Below Threshold",
+            sku: "LOW-BELOW",
+            onHand: 4,
+            lowStockThreshold: 5,
+        });
+        const atThreshold = await createProduct({
+            name: "At Threshold",
+            sku: "LOW-AT",
+            onHand: 5,
+            lowStockThreshold: 5,
+        });
+        await createProduct({
+            name: "Above Threshold",
+            sku: "LOW-ABOVE",
+            onHand: 6,
+            lowStockThreshold: 5,
+        });
+        await createProduct({
+            name: "Disabled Alert",
+            sku: "LOW-DISABLED",
+            onHand: 0,
+            lowStockThreshold: 0,
+        });
+        const zeroAvailable = await createProduct({
+            name: "Zero Available",
+            sku: "LOW-ZERO",
+            onHand: 0,
+            lowStockThreshold: 1,
+        });
+        const reservedStock = await createProduct({
+            name: "Reserved Stock",
+            sku: "LOW-RESERVED",
+            onHand: 8,
+            lowStockThreshold: 3,
+        });
+        await prisma.product.update({
+            where: { id: reservedStock.id },
+            data: { reserved: 5 },
+        });
+
+        const response = await agent.get("/api/inventory/alerts");
+
+        expect(response.status).toBe(200);
+        expect(response.body.total).toBe(4);
+        expect(response.body.items.map((item) => item.sku)).toEqual([
+            "LOW-AT",
+            "LOW-BELOW",
+            "LOW-RESERVED",
+            "LOW-ZERO",
+        ]);
+        expect(response.body.items[0]).toMatchObject({
+            id: atThreshold.id,
+            available: 5,
+            lowStockThreshold: 5,
+            isLowStock: true,
+            unitCost: "120.50",
+        });
+        expect(response.body.items[1]).toMatchObject({
+            id: below.id,
+            available: 4,
+            isLowStock: true,
+        });
+        // Availability, not on-hand, drives the alert: 8 on hand - 5 reserved.
+        expect(response.body.items[2]).toMatchObject({
+            id: reservedStock.id,
+            onHand: 8,
+            reserved: 5,
+            available: 3,
+            isLowStock: true,
+        });
+        expect(response.body.items[3]).toMatchObject({
+            id: zeroAvailable.id,
+            available: 0,
+            isLowStock: true,
+        });
+    });
+
+    it("returns an empty alert list when no threshold is configured", async () => {
+        await createProduct({ onHand: 0, lowStockThreshold: 0 });
+
+        const response = await agent.get("/api/inventory/alerts");
+
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual({ items: [], total: 0 });
+    });
+});
+
+describe("POST /api/inventory/reservations/allocate", () => {
+    it("allocates approved demand FIFO and reports remaining shortages", async () => {
+        const product = await createProduct({
+            onHand: 3,
+            lowStockThreshold: 0,
+        });
+        const oldestInvoice = await createApprovedInvoice({
+            approvedAt: new Date("2026-12-01T08:00:00Z"),
+        });
+        const oldestItem = await createInvoiceItem(
+            oldestInvoice,
+            product,
+            2,
+        );
+        const newerInvoice = await createApprovedInvoice({
+            approvedAt: new Date("2026-12-02T08:00:00Z"),
+        });
+        const newerItem = await createInvoiceItem(newerInvoice, product, 4);
+
+        const response = await agent
+            .post("/api/inventory/reservations/allocate")
+            .send({});
+
+        expect(response.status).toBe(200);
+        expect(response.body.allocated).toHaveLength(2);
+        expect(response.body.allocated[0]).toMatchObject({
+            invoiceId: oldestInvoice.id,
+            invoiceNumber: oldestInvoice.number,
+            invoiceItemId: oldestItem.id,
+            productId: product.id,
+            sku: "PANEL-001",
+            productName: "Solar Panel",
+            quantity: 2,
+            reservedQty: 2,
+        });
+        expect(response.body.allocated[1]).toMatchObject({
+            invoiceId: newerInvoice.id,
+            invoiceNumber: newerInvoice.number,
+            invoiceItemId: newerItem.id,
+            quantity: 1,
+            reservedQty: 1,
+        });
+        expect(response.body.remainingShortages).toEqual([
+            expect.objectContaining({
+                invoiceId: newerInvoice.id,
+                invoiceItemId: newerItem.id,
+                productId: product.id,
+                quantity: 3,
+                reservedQty: 1,
+                orderedQuantity: 4,
+                consumedQty: 0,
+            }),
+        ]);
+
+        const storedProduct = await prisma.product.findUniqueOrThrow({
+            where: { id: product.id },
+        });
+        expect(storedProduct.onHand).toBe(3);
+        expect(storedProduct.reserved).toBe(3);
+
+        const items = await prisma.invoiceItem.findMany({
+            orderBy: { id: "asc" },
+        });
+        expect(items.map((item) => item.reservedQty)).toEqual([2, 1]);
+
+        expect(
+            await prisma.inventoryMovement.count({ where: { type: "RESERVE" } }),
+        ).toBe(2);
+        expect(
+            await prisma.activity.count({
+                where: { type: "INVENTORY_RESERVATION" },
+            }),
+        ).toBe(2);
+    });
+
+    it("is idempotent when repeated without new stock", async () => {
+        const product = await createProduct({
+            onHand: 3,
+            lowStockThreshold: 0,
+        });
+        const invoice = await createApprovedInvoice();
+        const item = await createInvoiceItem(invoice, product, 5);
+
+        const first = await agent
+            .post("/api/inventory/reservations/allocate")
+            .send({ productIds: [product.id] });
+        expect(first.status).toBe(200);
+        expect(first.body.allocated).toHaveLength(1);
+        expect(first.body.remainingShortages).toHaveLength(1);
+
+        const second = await agent
+            .post("/api/inventory/reservations/allocate")
+            .send({ productIds: [product.id] });
+
+        expect(second.status).toBe(200);
+        expect(second.body.allocated).toEqual([]);
+        expect(second.body.remainingShortages).toEqual([
+            expect.objectContaining({
+                invoiceId: invoice.id,
+                invoiceItemId: item.id,
+                quantity: 2,
+                reservedQty: 3,
+            }),
+        ]);
+
+        const storedProduct = await prisma.product.findUniqueOrThrow({
+            where: { id: product.id },
+        });
+        expect(storedProduct.reserved).toBe(3);
+        const storedItem = await prisma.invoiceItem.findUniqueOrThrow({
+            where: { id: item.id },
+        });
+        expect(storedItem.reservedQty).toBe(3);
+        expect(
+            await prisma.inventoryMovement.count({ where: { type: "RESERVE" } }),
+        ).toBe(1);
+    });
+
+    it("restricts allocation to the requested products", async () => {
+        const selected = await createProduct({
+            name: "Selected",
+            sku: "ALLOC-SELECTED",
+            onHand: 2,
+            lowStockThreshold: 0,
+        });
+        const other = await createProduct({
+            name: "Other",
+            sku: "ALLOC-OTHER",
+            onHand: 2,
+            lowStockThreshold: 0,
+        });
+        const selectedItem = await createInvoiceItem(
+            await createApprovedInvoice(),
+            selected,
+            2,
+        );
+        const otherItem = await createInvoiceItem(
+            await createApprovedInvoice(),
+            other,
+            2,
+        );
+
+        const response = await agent
+            .post("/api/inventory/reservations/allocate")
+            .send({ productIds: String(selected.id) });
+
+        expect(response.status).toBe(200);
+        expect(response.body.allocated).toHaveLength(1);
+        expect(response.body.allocated[0].productId).toBe(selected.id);
+        expect(response.body.remainingShortages).toEqual([]);
+
+        const items = await prisma.invoiceItem.findMany({
+            where: { id: { in: [selectedItem.id, otherItem.id] } },
+        });
+        const byId = new Map(items.map((item) => [item.id, item]));
+        expect(byId.get(selectedItem.id).reservedQty).toBe(2);
+        expect(byId.get(otherItem.id).reservedQty).toBe(0);
+    });
+
+    it("treats an empty product filter as a no-op", async () => {
+        const product = await createProduct({
+            onHand: 2,
+            lowStockThreshold: 0,
+        });
+        const invoice = await createApprovedInvoice();
+        const item = await createInvoiceItem(invoice, product, 2);
+
+        const response = await agent
+            .post("/api/inventory/reservations/allocate")
+            .send({ productIds: [] });
+
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual({
+            allocated: [],
+            remainingShortages: [],
+        });
+
+        const storedItem = await prisma.invoiceItem.findUniqueOrThrow({
+            where: { id: item.id },
+        });
+        expect(storedItem.reservedQty).toBe(0);
+    });
+
+    it.each([
+        ["zero id", { productIds: 0 }],
+        ["negative id", { productIds: -1 }],
+        ["fractional id", { productIds: 1.5 }],
+        ["non-numeric id", { productIds: "abc" }],
+        ["invalid id in an array", { productIds: [1, 0] }],
+    ])("rejects %s without reserving stock", async (_label, payload) => {
+        const product = await createProduct({
+            onHand: 2,
+            lowStockThreshold: 0,
+        });
+        await createInvoiceItem(await createApprovedInvoice(), product, 2);
+
+        const response = await agent
+            .post("/api/inventory/reservations/allocate")
+            .send(payload);
+
+        expect(response.status).toBe(400);
+        expect(response.body.error).toMatchObject({
+            code: "VALIDATION_ERROR",
+            details: [expect.objectContaining({ field: "productIds" })],
+        });
+
+        const storedProduct = await prisma.product.findUniqueOrThrow({
+            where: { id: product.id },
+        });
+        expect(storedProduct.reserved).toBe(0);
+        expect(await prisma.inventoryMovement.count()).toBe(0);
+    });
+
+    it("rejects a non-object payload", async () => {
+        const response = await agent
+            .post("/api/inventory/reservations/allocate")
+            .send([1]);
+
+        expect(response.status).toBe(400);
+        expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    });
+});
+
+describe("allocation triggered by stock changes", () => {
+    it("reserves outstanding approved demand after a stock receipt", async () => {
+        const product = await createProduct({
+            onHand: 0,
+            lowStockThreshold: 0,
+        });
+        const invoice = await createApprovedInvoice();
+        const item = await createInvoiceItem(invoice, product, 5);
+
+        const response = await agent
+            .post("/api/inventory/stock-in")
+            .send({ productId: product.id, quantity: 3 });
+
+        expect(response.status).toBe(201);
+        expect(response.body.product).toMatchObject({
+            id: product.id,
+            onHand: 3,
+            reserved: 3,
+            available: 0,
+        });
+        expect(response.body.allocation.allocated).toEqual([
+            expect.objectContaining({
+                invoiceId: invoice.id,
+                invoiceItemId: item.id,
+                quantity: 3,
+                reservedQty: 3,
+            }),
+        ]);
+        expect(response.body.allocation.remainingShortages).toEqual([
+            expect.objectContaining({
+                invoiceId: invoice.id,
+                invoiceItemId: item.id,
+                quantity: 2,
+            }),
+        ]);
+
+        const storedItem = await prisma.invoiceItem.findUniqueOrThrow({
+            where: { id: item.id },
+        });
+        expect(storedItem.reservedQty).toBe(3);
+
+        const movements = await prisma.inventoryMovement.findMany({
+            orderBy: { id: "asc" },
+        });
+        expect(movements.map((movement) => movement.type)).toEqual([
+            "STOCK_IN",
+            "RESERVE",
+        ]);
+    });
+
+    it("gives newly received stock to the oldest outstanding demand", async () => {
+        const product = await createProduct({
+            onHand: 0,
+            lowStockThreshold: 0,
+        });
+        const oldestInvoice = await createApprovedInvoice({
+            approvedAt: new Date("2026-12-01T08:00:00Z"),
+        });
+        const oldestItem = await createInvoiceItem(
+            oldestInvoice,
+            product,
+            2,
+        );
+        const newerInvoice = await createApprovedInvoice({
+            approvedAt: new Date("2026-12-02T08:00:00Z"),
+        });
+        const newerItem = await createInvoiceItem(newerInvoice, product, 2);
+
+        const response = await agent
+            .post("/api/inventory/stock-in")
+            .send({ productId: product.id, quantity: 3 });
+
+        expect(response.status).toBe(201);
+        expect(response.body.allocation.allocated).toEqual([
+            expect.objectContaining({
+                invoiceId: oldestInvoice.id,
+                quantity: 2,
+            }),
+            expect.objectContaining({
+                invoiceId: newerInvoice.id,
+                quantity: 1,
+            }),
+        ]);
+        expect(response.body.allocation.remainingShortages).toEqual([
+            expect.objectContaining({
+                invoiceId: newerInvoice.id,
+                quantity: 1,
+            }),
+        ]);
+
+        const items = await prisma.invoiceItem.findMany({
+            where: { id: { in: [oldestItem.id, newerItem.id] } },
+        });
+        const byId = new Map(items.map((item) => [item.id, item]));
+        expect(byId.get(oldestItem.id).reservedQty).toBe(2);
+        expect(byId.get(newerItem.id).reservedQty).toBe(1);
+    });
+
+    it("allocates after a positive adjustment", async () => {
+        const product = await createProduct({
+            onHand: 1,
+            lowStockThreshold: 0,
+        });
+        const invoice = await createApprovedInvoice();
+        const item = await createInvoiceItem(invoice, product, 2);
+
+        const response = await agent
+            .post("/api/inventory/adjustments")
+            .send({
+                productId: product.id,
+                delta: 2,
+                reason: "Recount correction",
+            });
+
+        expect(response.status).toBe(201);
+        expect(response.body.product).toMatchObject({
+            onHand: 3,
+            reserved: 2,
+            available: 1,
+        });
+        expect(response.body.allocation.allocated).toEqual([
+            expect.objectContaining({
+                invoiceId: invoice.id,
+                invoiceItemId: item.id,
+                quantity: 2,
+            }),
+        ]);
+
+        const storedItem = await prisma.invoiceItem.findUniqueOrThrow({
+            where: { id: item.id },
+        });
+        expect(storedItem.reservedQty).toBe(2);
+    });
+
+    it("does not allocate after a negative adjustment", async () => {
+        const product = await createProduct({
+            onHand: 5,
+            lowStockThreshold: 0,
+        });
+        const invoice = await createApprovedInvoice();
+        const item = await createInvoiceItem(invoice, product, 2);
+
+        const response = await agent
+            .post("/api/inventory/adjustments")
+            .send({
+                productId: product.id,
+                delta: -1,
+                reason: "Damaged in storage",
+            });
+
+        expect(response.status).toBe(201);
+        expect(response.body.product).toMatchObject({
+            onHand: 4,
+            reserved: 0,
+            available: 4,
+        });
+        expect(response.body.allocation).toEqual({
+            allocated: [],
+            remainingShortages: [],
+        });
+
+        const storedItem = await prisma.invoiceItem.findUniqueOrThrow({
+            where: { id: item.id },
+        });
+        expect(storedItem.reservedQty).toBe(0);
+        expect(
+            await prisma.inventoryMovement.count({ where: { type: "RESERVE" } }),
+        ).toBe(0);
     });
 });

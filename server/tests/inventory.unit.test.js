@@ -8,11 +8,13 @@ const {
     assertMovementResult,
     buildStockInReason,
     computeMovementCounters,
+    isLowStock,
     normalizeMovementInput,
     normalizeMovementQuantity,
     parseMovementFilters,
     serializeMovement,
     validateAdjustmentInput,
+    validateAllocationInput,
     validateStockInInput,
 } = inventoryService;
 
@@ -659,5 +661,66 @@ describe("append-only surface and serialization", () => {
         expect(
             serializeMovement({ ...movement, product: undefined }),
         ).not.toHaveProperty("product");
+    });
+});
+
+describe("low-stock alerts", () => {
+    it("alerts only when the threshold is non-zero and availability is at or below it", () => {
+        expect(
+            isLowStock({ onHand: 4, reserved: 0, lowStockThreshold: 5 }),
+        ).toBe(true);
+        expect(
+            isLowStock({ onHand: 5, reserved: 0, lowStockThreshold: 5 }),
+        ).toBe(true);
+        expect(
+            isLowStock({ onHand: 6, reserved: 0, lowStockThreshold: 5 }),
+        ).toBe(false);
+        expect(
+            isLowStock({ onHand: 0, reserved: 0, lowStockThreshold: 0 }),
+        ).toBe(false);
+        expect(
+            isLowStock({ onHand: 8, reserved: 5, lowStockThreshold: 3 }),
+        ).toBe(true);
+        expect(
+            isLowStock({ onHand: 8, reserved: 4, lowStockThreshold: 3 }),
+        ).toBe(false);
+    });
+});
+
+describe("allocation payload validation", () => {
+    it("treats an omitted filter as every product", () => {
+        expect(validateAllocationInput(undefined)).toEqual({
+            productIds: null,
+        });
+        expect(validateAllocationInput({})).toEqual({ productIds: null });
+    });
+
+    it("accepts a single id, a string id, or an array and removes duplicates", () => {
+        expect(validateAllocationInput({ productIds: 3 })).toEqual({
+            productIds: [3],
+        });
+        expect(validateAllocationInput({ productIds: "3" })).toEqual({
+            productIds: [3],
+        });
+        expect(
+            validateAllocationInput({ productIds: [1, "2", 2, 1] }),
+        ).toEqual({ productIds: [1, 2] });
+        expect(validateAllocationInput({ productIds: [] })).toEqual({
+            productIds: [],
+        });
+    });
+
+    it("rejects invalid ids and non-object payloads", () => {
+        for (const value of [0, -1, 1.5, "abc", [1, 0], true]) {
+            expect(() =>
+                validateAllocationInput({ productIds: value }),
+            ).toThrow(/positive integer/);
+        }
+
+        for (const payload of [[], "body"]) {
+            expect(() => validateAllocationInput(payload)).toThrow(
+                /must be an object/,
+            );
+        }
     });
 });
