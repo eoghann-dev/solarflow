@@ -18,7 +18,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 ## Current milestone
 
-**M1 — Foundation & Authentication** — T07–T08 pending. **M2 — Products & Inventory** — in progress (T09 complete).
+**M1 — Foundation & Authentication** — complete (T01–T08 complete).
 
 ## Current development status
 
@@ -30,9 +30,10 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T04A` is complete: `activityService.record(tx, event)` writes validated events inside caller transactions, `activityService.list(limit, before?)` reads newest-first with deterministic pagination, and the module exposes no update/delete operations.
 - `T05` is complete: login/logout/me/password-change endpoints validated and tested; auth failures use the standard error shape; password change verifies the stored hash and rejects reuse; logout destroys the session.
 - `T06` is complete: React Router shell with a session-aware `AuthProvider`, protected routes, login page, responsive sidebar/topbar shell, shared state components, and placeholder pages for every MVP route. Styles now live under `client/src/styles/`.
-- `T09` is complete: the authenticated product CRUD API is available at `/api/products`, with search, low-stock filtering, computed availability, 20/100 pagination, reference-safe deletion, and stock-counter protection.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Live business data begins with `T07` and the dashboard summary with `T37`.
-- Next tickets: `T07` and `T08` (client API integration and auth end-to-end verification) remain pending; `T10` is the next inventory backend ticket after `T09`.
+- `T07` is complete: one credentialed API wrapper with normalized errors, non-JSON/empty-response handling, production `VITE_API_URL` support, a dedicated unit suite, a live HTTP integration check, and a verified Vite `/api` proxy.
+- `T08` is complete: the full authentication slice was verified from headless Chrome through the Vite proxy, Express/Passport, and PostgreSQL, including login, session restore, password change, logout, server/client guards, the absence of registration, and session persistence across a real server process restart. Evidence is in `docs/verification/T08-authentication.md`.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth is the first live API slice; the dashboard summary begins with `T37`.
+- Next ticket: `T09` (product CRUD backend).
 
 ## Status legend
 
@@ -178,29 +179,61 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The shell keeps the responsive green design and sidebar/topbar structure from the mock. The sidebar lists Dashboard, Inventory, Customers, Quotations, Installations, Invoices, and Warranties; the topbar shows the route breadcrumb, an alerts affordance, and a keyboard-operable user menu with sign-out.
 - Styles now live in `client/src/styles/` (`base.css`, `layout.css`, `components.css`, imported by `index.css`). No inline `<style>` block remains in `App.jsx`.
 - Added shared `LoadingState`, `ErrorState`, `EmptyState`, `PageHeader`, and `PlaceholderPage` components. All business pages use empty states; no hardcoded inventory, activity, metric, or customer data remains.
-- `client/src/services/api.js` was introduced as the single fetch wrapper (`credentials: "include"`, JSON serialisation, normalized `ApiError`) with `auth.js` on top, because `AuthContext` needs it immediately. `T07` remains pending for production `VITE_API_URL` handling, proxy verification, and the dedicated API-client test suite.
+- `client/src/services/api.js` was introduced as the single fetch wrapper (`credentials: "include"`, JSON serialisation, normalized `ApiError`) with `auth.js` on top, because `AuthContext` needs it immediately. `T07` later completed production `VITE_API_URL` handling, proxy verification, and the dedicated API-client test suite.
 - No specification files were modified, and no new blockers or ambiguities were introduced.
 
-### T09 — Product CRUD backend
+### T07 — API client and development integration
 
 **Completed:** 2026-12-01
 
 **Verification:**
-- Added `server/src/modules/products/` (`products.routes.js`, `products.controller.js`, `products.service.js`) and mounted it at `/api/products` with `requireAuth` on every route.
-- `server`: `npm run lint` passed.
-- `server`: unit suites passed (92 tests across 5 files), including 41 product unit tests for availability, serialization, create/update validation, pagination, low-stock parsing, and id parsing.
-- `server`: every database-backed suite passed in isolation against disposable databases: `app` (8), `auth` (10), `seed-admin` (3), `schema` (12), `activity` (7), and `products` (27).
-- The product integration suite covers unauthenticated access, create/defaults, duplicate SKUs, search by name and SKU, the low-stock filter, availability, default and maximum pagination, detail with recent movements, editable updates, blocked stock-counter edits, duplicate-SKU updates, unreferenced deletion, and `409` deletion when a movement references the product.
-- The local environment had no system PostgreSQL. A Prisma Dev (PGlite) server was used to provide disposable databases; because that server does not isolate separately created databases when suites run concurrently, each database-backed suite was run one file at a time against a fresh server. All passed.
+- `client`: `npm test` passed (20 tests across 3 files), including 11 new `api.test.js` unit tests and 3 new `api.integration.test.js` checks.
+- `client`: `npm run lint` passed; `npm run build` passed.
+- Unit coverage proves credentialed JSON GET/POST requests, request-body serialisation, success parsing, validation details, unauthorized errors, network failures, non-JSON error bodies, status-based fallback messages, empty `204` responses, aborted requests, path normalization, and production `VITE_API_URL` base-URL handling.
+- The integration suite starts a real local HTTP API and drives `loginUser`, `fetchCurrentUser`, and `logoutUser` through `auth.js` with a cookie jar. It verifies the session round trip, the `401` after logout, server validation details, and an unreachable-server `NETWORK_ERROR`.
+- Manual development-proxy check: a local API stub on port `3000` plus the Vite dev server on `5173` successfully handled `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, and the post-logout `401` through `http://127.0.0.1:5173/api`, with cookies forwarded by the proxy.
+- A grep over `client/src` found `fetch(` only in `services/api.js`; no component or page calls the API directly or contains a hardcoded API host.
+- No PostgreSQL service was available in this execution environment, so the live client integration check used a contract-faithful local HTTP API rather than the Prisma-backed Express app. Server auth behavior remains covered by the disposable-PostgreSQL Supertest suite from `T05`.
 
 **Notes / decisions:**
-- Availability is always computed as `onHand - reserved`; responses also include a derived `isLowStock` flag (`lowStockThreshold > 0 && available <= lowStockThreshold`).
-- Product list responses are `{ items, total }`; items are ordered by name then id. `search` matches name or SKU case-insensitively. `lowStock=true|1` filters after loading because Prisma cannot compare two columns in a standard `where`.
-- Pagination defaults to `page=1&limit=20`; `limit` above 100 returns `400 VALIDATION_ERROR`.
-- `onHand` is accepted only when creating a product (default `0`); `reserved` is never client-settable. `PATCH` rejects any attempt to send `onHand` or `reserved`.
-- Money inputs accept non-negative numbers or numeric strings with at most two decimals; responses serialize `unitCost` and `unitPrice` as two-decimal strings.
-- Duplicate SKUs return `409 CONFLICT`. Deletion returns `200 { message: "Product deleted" }`; a `P2003` foreign-key restriction is mapped to `409 CONFLICT`.
-- `GET /api/products/:id` includes the 20 most recent inventory movements, newest first.
+- `services/api.js` now normalizes the optional `VITE_API_URL` origin (trimming trailing slashes), defaults to same-origin for the Vite proxy, always sends `credentials: "include"`, and sets `Accept: application/json`.
+- Responses are read as text before JSON parsing so empty bodies, HTML proxy errors, and malformed JSON cannot throw parser errors; `204`/`205` return `null`.
+- Failures always become an `ApiError` with `status`, `code`, `message`, and `details`. Non-JSON bodies use status-based fallback codes/messages; aborted requests remain untouched so callers can cancel.
+- `auth.js` remains the only auth-specific API surface, and `AuthContext`/`LoginPage`/`AppShell` consume `ApiError.message` through the existing shared error rendering.
+- `client/.env.example` and `README.md` now state that `VITE_API_URL` is a production API origin only, with no `/api` suffix or trailing slash; development leaves it empty for the Vite proxy.
+- Tooling note: the repository has no root `package.json`, while the shared root `eslint.config.js` imports its plugins. Lint therefore needs those packages resolvable from the repository root; this environment resolved them from the installed client dev dependencies. This is a pre-existing tooling gap, not introduced by `T07`.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T08 — Authentication end-to-end verification
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- `server`: `npm test` passed (9 files, 91 tests); `npm run lint` passed.
+- `client`: `npm test` passed (3 files, 20 tests); `npm run lint` passed; `npm run build` passed.
+- A disposable PostgreSQL 16 database was created from the committed `20261201113715_init` migration and seeded with `npm run seed`.
+- Real browser smoke test: headless Chrome 158 was driven through the DevTools Protocol against the live Vite dev server (`http://127.0.0.1:5173`), the real Express API (`http://127.0.0.1:3000`), and PostgreSQL. All 17 checks passed:
+  - unauthenticated `/inventory` redirects to `/login`;
+  - the seeded admin signs in through the form and returns to `/inventory`;
+  - the authenticated shell renders;
+  - `document.cookie` does not expose `solarflow.sid` (HttpOnly);
+  - `/api/auth/me` returns the safe user with no `passwordHash`;
+  - password change rejects a wrong current password (`401`) and a reused password (`400`);
+  - password change succeeds, returns no `passwordHash`, and the original password is restored;
+  - a full page reload preserves the session;
+  - account-menu sign-out returns to `/login`;
+  - after logout, `/api/auth/me`, `/api/auth/logout`, and `/api/auth/password` all return `401`;
+  - `/api/auth/register` returns `404 NOT_FOUND`;
+  - a direct `/warranties` visit after logout redirects to `/login`.
+- Session persistence across a real process restart: logged in through one server process, stopped it, started a second process against the same PostgreSQL database, and the original cookie still returned `200` from `/api/auth/me`; logout on the second process succeeded.
+- The existing Supertest suite also proves cross-instance session persistence, cookie attributes, CORS, standard error shape, and the absence of registration.
+- Full evidence and the acceptance checklist mapping are in `docs/verification/T08-authentication.md`.
+- No application code changes were required; no auth defects were found.
+
+**Notes / decisions:**
+- `/api/health` remains intentionally public as the liveness probe defined by T04. Every protected authentication route enforces the session; the acceptance check applies to those routes.
+- The browser and process-restart checks used disposable infrastructure only; the Docker PostgreSQL container was removed after verification.
+- The pre-existing root-lint tooling gap from T07 remains: the root `eslint.config.js` imports packages that are not installed at the repository root. Lint was run by temporarily exposing the client dev dependencies at the root; no source fix was needed. This is not introduced by `T08`.
 - No specification files were modified, and no new blockers or ambiguities were introduced.
 
 ## In-progress tickets
@@ -222,8 +255,8 @@ None.
 | T04A | Activity event foundation | `[x]` |
 | T05 | Complete authentication API | `[x]` |
 | T06 | Client shell, routing, and auth state | `[x]` |
-| T07 | API client and development integration | `[ ]` |
-| T08 | Authentication end-to-end verification | `[ ]` |
+| T07 | API client and development integration | `[x]` |
+| T08 | Authentication end-to-end verification | `[x]` |
 
 ### M2 — Products & Inventory
 
@@ -358,13 +391,14 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T06` and `T09` are complete. `T07` and `T08` remain pending; after them, continue with `T10`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T08` are complete; M1 is closed. Start with `T09`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
 10. `client/src/app/App.jsx` is now a routed shell with placeholder pages. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
+12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
 ## Change log
 
@@ -378,4 +412,5 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-01 | Completed `T04A`: added the append-only `activityService` (`record`/`list`), event validation with JSON-safe metadata, deterministic cursor pagination, module usage notes, and unit/integration tests including transaction rollback. Lint and server tests pass. |
 | 2026-12-01 | Completed `T05`: fixed password-change verification and reuse rejection, added login validation and standard auth error responses, destroyed the session on logout, hardened `requireAuth`, and added unit plus disposable-database Supertest coverage for login, logout, `me`, password change, and the absence of registration. Lint and server tests pass. |
 | 2026-12-01 | Completed `T06`: added `react-router-dom`, a session-aware `AuthProvider`/`useAuth`, protected routes, the login page, the responsive shell, shared loading/error/empty components, placeholder pages for every MVP route, a minimal fetch wrapper, and RTL auth tests. Moved all styles into `client/src/styles/`. Lint, client tests, build, and responsive rendering checks pass. |
-| 2026-12-01 | Completed `T09`: added the authenticated product CRUD module with search, low-stock filtering, computed availability, 20/100 pagination, recent movements on detail, editable-field validation, stock-counter protection, duplicate-SKU conflicts, and reference-safe deletion. Added 41 unit tests and 27 disposable-database integration tests; lint and all server suites pass. |
+| 2026-12-01 | Completed `T07`: hardened `services/api.js` with credentialed JSON requests, normalized `ApiError`s, non-JSON/empty-response safety, status fallbacks, and production `VITE_API_URL` handling; added 11 unit tests, a 3-check live HTTP integration suite, and verified the Vite `/api` proxy with login/me/logout cookies. Updated client environment documentation. Lint, tests, and build pass. |
+| 2026-12-01 | Completed `T08`: verified the full authentication slice against a disposable PostgreSQL database with 91 server tests, 20 client tests, lint, and a production build; ran a 17-check headless-Chrome smoke test through the Vite proxy and real Express API; proved session persistence across a real server process restart. Added `docs/verification/T08-authentication.md` and closed M1. No application changes were required. |
