@@ -1,21 +1,17 @@
 import { Router } from "express";
-import { passport } from "./passport.js";
 
 import {
+    authenticateLocal,
     changePassword,
     getCurrentUser,
-    loginUser,
     logoutUser,
     requireAuth,
+    validateLogin,
 } from "./auth.controller.js";
 
 const router = Router();
 
-router.post(
-    "/login",
-    passport.authenticate("local"),
-    loginUser,
-);
+router.post("/login", validateLogin, authenticateLocal);
 router.post("/logout", requireAuth, logoutUser);
 router.get("/me", requireAuth, getCurrentUser);
 router.patch("/password", requireAuth, changePassword);

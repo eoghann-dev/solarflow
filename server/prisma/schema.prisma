@@ -1,8 +1,6 @@
 // This is your Prisma schema file,
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
-// Get a free hosted Postgres database in seconds: `npx create-db`
-
 generator client {
   provider = "prisma-client-js"
   output   = "../generated/prisma"
@@ -10,6 +8,56 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+enum MovementType {
+  STOCK_IN
+  ADJUSTMENT
+  RESERVE
+  RELEASE
+  CONSUME
+  RETURN
+  DAMAGE
+}
+
+enum QuotationStatus {
+  DRAFT
+  APPROVED
+  REJECTED
+  CONVERTED
+}
+
+enum InvoiceStatus {
+  PENDING
+  APPROVED
+  VOID
+}
+
+enum InstallationStatus {
+  PENDING
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ActivityType {
+  QUOTATION_CREATED
+  QUOTATION_APPROVED
+  INVOICE_ISSUED
+  INVOICE_VOIDED
+  PAYMENT_RECORDED
+  INSTALLATION_CREATED
+  INSTALLATION_STATUS_CHANGED
+  INSTALLATION_COMPLETED
+  INSTALLATION_CANCELLED
+  INVENTORY_RECEIPT
+  INVENTORY_RESERVATION
+  INVENTORY_RELEASE
+  INVENTORY_DEDUCTION
+  INVENTORY_RETURN
+  INVENTORY_ADJUSTMENT
+  INVENTORY_DAMAGE
 }
 
 model User {
@@ -20,30 +68,184 @@ model User {
   updatedAt    DateTime @updatedAt
 }
 
+model Customer {
+  id            Int            @id @default(autoincrement())
+  name          String
+  email         String?
+  phone         String?
+  address       String
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  quotations    Quotation[]
+  invoices      Invoice[]
+  installations Installation[]
+
+  @@index([name])
+}
+
 model Product {
-  id          Int                  @id @default(autoincrement())
-  name        String
-  sku         String               @unique
-  quantity    Int                  @default(0)
-  createdAt   DateTime             @default(now())
-  updatedAt   DateTime             @updatedAt
-  movements   InventoryMovement[]
+  id                    Int                  @id @default(autoincrement())
+  name                  String
+  sku                   String               @unique
+  onHand                Int                  @default(0)
+  reserved              Int                  @default(0)
+  lowStockThreshold     Int                  @default(0)
+  unitCost              Decimal              @db.Decimal(12, 2)
+  unitPrice             Decimal              @db.Decimal(12, 2)
+  defaultWarrantyMonths Int                  @default(12)
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+  movements             InventoryMovement[]
+  quotationItems        QuotationItem[]
+  invoiceItems          InvoiceItem[]
+  installationItems     InstallationItem[]
+  warranties            Warranty[]
 }
 
 model InventoryMovement {
-  id        Int              @id @default(autoincrement())
-  productId Int
-  product   Product          @relation(fields: [productId], references: [id], onDelete: Restrict)
-  type      MovementType
-  quantity  Int
-  reason    String?
-  createdAt DateTime         @default(now())
+  id            Int          @id @default(autoincrement())
+  productId     Int
+  product       Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  type          MovementType
+  quantity      Int
+  reason        String?
+  referenceType String?
+  referenceId   Int?
+  createdAt     DateTime     @default(now())
 
   @@index([productId, createdAt])
+  @@index([referenceType, referenceId])
 }
 
-enum MovementType {
-  STOCK_IN
-  STOCK_OUT
-  ADJUSTMENT
+model Quotation {
+  id                 Int             @id @default(autoincrement())
+  number             String          @unique
+  customerId         Int
+  customer           Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  status             QuotationStatus @default(DRAFT)
+  customerApprovedAt DateTime?
+  approvedAt         DateTime?
+  validUntil         DateTime?
+  notes              String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  items              QuotationItem[]
+  invoices           Invoice[]
+}
+
+model QuotationItem {
+  id           Int       @id @default(autoincrement())
+  quotationId  Int
+  quotation    Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  productId    Int
+  product      Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  nameSnapshot String
+  quantity     Int
+  unitPrice    Decimal   @db.Decimal(12, 2)
+
+  @@unique([quotationId, productId])
+}
+
+model Invoice {
+  id           Int           @id @default(autoincrement())
+  number       String        @unique
+  customerId   Int
+  customer     Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  quotationId  Int?
+  quotation    Quotation?    @relation(fields: [quotationId], references: [id], onDelete: Restrict)
+  status       InvoiceStatus @default(PENDING)
+  approvedAt   DateTime?
+  voidedAt     DateTime?
+  voidReason   String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  items        InvoiceItem[]
+  installations Installation[]
+}
+
+model InvoiceItem {
+  id                Int                @id @default(autoincrement())
+  invoiceId         Int
+  invoice           Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  productId         Int
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  nameSnapshot      String
+  quantity          Int
+  unitPrice         Decimal            @db.Decimal(12, 2)
+  reservedQty       Int                @default(0)
+  consumedQty       Int                @default(0)
+  returnedQty       Int                @default(0)
+  damagedQty        Int                @default(0)
+  installationItems InstallationItem[]
+
+  @@unique([invoiceId, productId])
+}
+
+model Installation {
+  id           Int                @id @default(autoincrement())
+  number       String             @unique
+  customerId   Int
+  customer     Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  invoiceId    Int?
+  invoice      Invoice?           @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  status       InstallationStatus @default(PENDING)
+  scheduledFor DateTime?
+  completedAt  DateTime?
+  notes        String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  items        InstallationItem[]
+  warranties   Warranty[]
+}
+
+model InstallationItem {
+  id             Int            @id @default(autoincrement())
+  installationId Int
+  installation   Installation   @relation(fields: [installationId], references: [id], onDelete: Cascade)
+  productId      Int
+  product        Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  invoiceItemId  Int?
+  invoiceItem    InvoiceItem?   @relation(fields: [invoiceItemId], references: [id], onDelete: Restrict)
+  quantity       Int
+  releasedQty    Int            @default(0)
+  consumedQty    Int            @default(0)
+  returnedQty    Int            @default(0)
+  damagedQty     Int            @default(0)
+  warranties     Warranty[]
+
+  @@unique([installationId, productId])
+  @@index([invoiceItemId])
+}
+
+model Activity {
+  id         Int          @id @default(autoincrement())
+  type       ActivityType
+  entityType String?
+  entityId   Int?
+  summary    String
+  metadata   Json?
+  createdAt  DateTime     @default(now())
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+}
+
+model Warranty {
+  id                 Int              @id @default(autoincrement())
+  installationId     Int
+  installation       Installation     @relation(fields: [installationId], references: [id], onDelete: Restrict)
+  installationItemId Int
+  installationItem   InstallationItem @relation(fields: [installationItemId], references: [id], onDelete: Restrict)
+  productId          Int
+  product            Product          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity           Int
+  serialNumber       String?
+  startDate          DateTime
+  durationMonths     Int
+  expiresAt          DateTime
+  notes              String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  @@index([expiresAt])
 }

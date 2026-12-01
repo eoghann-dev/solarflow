@@ -1,0 +1,65 @@
+import cors from "cors";
+import express from "express";
+import passport from "passport";
+
+import { assertConfig, getConfig } from "./config/env.js";
+import { configurePassport } from "./modules/auth/passport.js";
+import authRoutes from "./modules/auth/auth.routes.js";
+import {
+    createErrorHandler,
+    notFoundHandler,
+} from "./middlewares/errorHandler.js";
+import { createSessionMiddleware } from "./middlewares/session.js";
+
+function createCorsOptions(clientOrigin) {
+    return {
+        origin(origin, callback) {
+            // Allow same-origin/server-to-server requests without an Origin
+            // header, and only the configured client in the browser.
+            callback(null, !origin || origin === clientOrigin);
+        },
+        credentials: true,
+    };
+}
+
+/**
+ * Build the configured Express application without starting a listener.
+ *
+ * Exported separately from the default app so tests can create independent
+ * instances (for example to prove sessions survive a restart).
+ */
+export function createApp({ config = getConfig(), store } = {}) {
+    assertConfig(config);
+
+    const app = express();
+
+    app.disable("x-powered-by");
+    app.set("trust proxy", 1);
+
+    app.use(cors(createCorsOptions(config.clientOrigin)));
+    app.use(express.json({ limit: "1mb" }));
+
+    const session = createSessionMiddleware({ config, store });
+    app.locals.config = config;
+    app.locals.sessionStore = session.store;
+    app.use(session.middleware);
+
+    configurePassport();
+    app.use(passport.initialize());
+    app.use(passport.session());
+
+    app.get("/api/health", (req, res) => {
+        res.status(200).json({ status: "ok" });
+    });
+
+    app.use("/api/auth", authRoutes);
+
+    app.use(notFoundHandler);
+    app.use(createErrorHandler({ isProduction: config.isProduction }));
+
+    return app;
+}
+
+export const app = createApp();
+
+export default app;

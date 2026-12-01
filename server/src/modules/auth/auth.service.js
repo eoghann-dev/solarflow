@@ -1,5 +1,12 @@
 import { prisma } from "../../../lib/prisma.js";
+import { HttpError } from "../../errors.js";
 import bcrypt from "bcryptjs";
+
+function validationError(message, field) {
+    return new HttpError(400, "VALIDATION_ERROR", message, [
+        { field, message },
+    ]);
+}
 
 export async function findUserByUsername(username) {
     if (!username) return null;
@@ -12,7 +19,7 @@ export async function findUserByUsername(username) {
 }
 
 export async function findUserById(id) {
-    if(!id) return null;
+    if (!id) return null;
 
     const user = await prisma.user.findUnique({
         where: { id: id },
@@ -24,28 +31,69 @@ export async function findUserById(id) {
 export async function verifyPassword(plainPassword, passwordHash) {
     if (!plainPassword || !passwordHash) return false;
 
-    const isMatch = await bcrypt.compare(plainPassword, passwordHash); 
+    const isMatch = await bcrypt.compare(plainPassword, passwordHash);
     return isMatch;
 }
 
-export async function changeUserPassword(userId, currentPassword, newPassword) {
-    const validatedPassword = validatePassword(newPassword);
+export function validateLoginCredentials(username, password) {
+    const normalizedUsername = validateUsername(username, "username");
 
-    if (currentPassword === validatedPassword) {
-        throw new Error("New password must differ from the current password");  
+    if (typeof password !== "string" || password.length === 0) {
+        throw validationError("Password is required", "password");
     }
 
-    const user = await findUserById(userId);
-    if (! user) throw new Error("User not found");
-    if (!(await verifyPassword(currentPassword, user.passwordHash))) throw new Error("Incorrect Password");
+    return { username: normalizedUsername, password };
+}
 
-    const newPasswordHash = await hashPassword(newPassword);
-    const updateUser = await prisma.user.update({
+export async function changeUserPassword(
+    userId,
+    currentPassword,
+    newPassword,
+) {
+    if (typeof currentPassword !== "string" || currentPassword.length === 0) {
+        throw validationError(
+            "Current password is required",
+            "currentPassword",
+        );
+    }
+
+    const validatedPassword = validatePassword(newPassword, "newPassword");
+
+    const user = await findUserById(userId);
+    if (!user) throw new HttpError(404, "NOT_FOUND", "User not found");
+
+    const currentPasswordMatches = await verifyPassword(
+        currentPassword,
+        user.passwordHash,
+    );
+
+    if (!currentPasswordMatches) {
+        throw new HttpError(
+            401,
+            "UNAUTHORIZED",
+            "Current password is incorrect",
+        );
+    }
+
+    const isReusedPassword = await verifyPassword(
+        validatedPassword,
+        user.passwordHash,
+    );
+
+    if (isReusedPassword) {
+        throw validationError(
+            "New password must differ from the current password",
+            "newPassword",
+        );
+    }
+
+    const newPasswordHash = await hashPassword(validatedPassword);
+    const updatedUser = await prisma.user.update({
         where: { id: userId },
         data: { passwordHash: newPasswordHash },
     });
 
-    return getSafeUser(updateUser);
+    return getSafeUser(updatedUser);
 }
 
 export async function hashPassword(plainPassword) {
@@ -84,45 +132,58 @@ export function getSafeUser(user) {
     };
 }
 
-export function validateUsername(username) {
+export function validateUsername(username, field = "username") {
     if (typeof username !== "string") {
-        throw new Error("Invalid username");
+        throw validationError("Invalid username", field);
     }
 
     const normalizedUsername = username.trim();
 
     if (normalizedUsername.length < 3) {
-        throw new Error("Username must be at least 3 characters");
+        throw validationError(
+            "Username must be at least 3 characters",
+            field,
+        );
     }
 
     if (normalizedUsername.length > 30) {
-        throw new Error("Username must be 30 characters or fewer");
+        throw validationError(
+            "Username must be 30 characters or fewer",
+            field,
+        );
     }
 
     if (!/^[a-zA-Z0-9._-]+$/.test(normalizedUsername)) {
-        throw new Error(
+        throw validationError(
             "Username may contain only letters, numbers, dots, underscores, and hyphens",
+            field,
         );
     }
 
     return normalizedUsername;
 }
 
-export function validatePassword(password) {
+export function validatePassword(password, field = "password") {
     if (typeof password !== "string") {
-        throw new Error("Invalid password");
+        throw validationError("Invalid password", field);
     }
 
     if (password.length < 8) {
-        throw new Error("Password must be at least 8 characters");
+        throw validationError("Password must be at least 8 characters", field);
     }
 
     if (password.length > 72) {
-        throw new Error("Password must be 72 characters or fewer");
+        throw validationError(
+            "Password must be 72 characters or fewer",
+            field,
+        );
     }
 
     if (password.trim().length === 0) {
-        throw new Error("Password cannot contain only whitespace");
+        throw validationError(
+            "Password cannot contain only whitespace",
+            field,
+        );
     }
 
     return password;
