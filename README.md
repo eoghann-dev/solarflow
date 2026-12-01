@@ -33,7 +33,7 @@ SolarFlow aims to simplify these processes through a centralized system with a r
 | Express.js | Backend REST API |
 | PostgreSQL | Relational database |
 | Prisma ORM | Database access and schema management |
-| Tailwind CSS | UI styling |
+| Plain CSS | UI styling |
 
 Additional tools and libraries will be introduced as development progresses.
 
@@ -123,6 +123,16 @@ DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/solarflow"
 ```
 
 Never commit environment files containing credentials or secrets.
+
+`ADMIN_USERNAME` and `ADMIN_PASSWORD` are used only by the idempotent admin seed. After applying migrations, create the initial administrator with:
+
+```bash
+cd server
+npx prisma migrate deploy
+npm run seed
+```
+
+Re-running the seed is safe: an existing username is skipped and its password is not changed.
 
 ### Running the Application
 

@@ -5,24 +5,24 @@ A development checklist for SolarFlow, a solar installation business management 
 ## Phase 1 — Project Foundation
 
 - [x] Set up client and server directory structure
-- [ ] Initialize React + Vite frontend
-- [ ] Initialize Express backend
-- [x] Configure environment variables
-- [ ] Set up PostgreSQL database
-- [ ] Configure Prisma ORM
+- [x] Initialize React + Vite frontend
+- [x] Initialize Express backend
+- [ ] Configure environment variables
+- [x] Set up PostgreSQL database
+- [X] Configure Prisma ORM
 - [ ] Establish client-server API communication
-- [ ] Create a centralized error-handling mechanism
-- [ ] Set up Git conventions and project documentation
+- [x] Create a centralized error-handling mechanism
+- [x] Set up Git conventions and project documentation
 
 ## Phase 2 — Authentication
 
 - [ ] Design the login page
-- [ ] Create the User database model
-- [ ] Implement password hashing
-- [ ] Implement login and logout endpoints
-- [ ] Protect backend routes
+- [x] Create the User database model
+- [x] Implement password hashing
+- [x] Implement login and logout endpoints
+- [x] Protect backend routes
 - [ ] Implement frontend authentication state
-- [ ] Restrict access to authenticated users
+- [x] Restrict access to authenticated users
 
 **Goal:** The business owner can securely access the system.
 
@@ -30,7 +30,6 @@ A development checklist for SolarFlow, a solar installation business management 
 
 - [ ] Design the inventory data model
 - [ ] Create Product model
-- [ ] Create Product Category model
 - [ ] Implement product CRUD operations
 - [ ] Implement inventory listing and search
 - [ ] Implement stock receiving

@@ -1,0 +1,357 @@
+# SolarFlow Development State
+
+> Persistent development ledger. Every agent must read `state.md`, the effective specification set, and `implementation-plan.md` before implementation. Update this file after completing an assigned ticket.
+
+## Project overview
+
+SolarFlow is an admin-only business management system for a solar installation business. The MVP covers:
+
+- Admin authentication with Passport sessions and a seeded initial admin.
+- Products, on-hand/reserved/available stock, movement ledger, and low-stock alerts.
+- Customers.
+- Quotations with owner-confirmed approval, PDF output, and conversion to invoices.
+- Immutable invoices with inventory reservation, shortage flags, voiding, and PDF output.
+- Installations with status tracking, stock release, consumption, returns, and damage; invoice-backed or standalone. Physical stock is deducted at completion; standalone inventory actions are pending `BLK-02`.
+- Warranties with computed expiry and in-app alerts.
+- Dashboard summaries for inventory (valued at unit cost), installations, quotations, invoices, and warranties.
+- An append-only recent-activity feed.
+
+## Current milestone
+
+**M1 — Foundation & Authentication** — in progress (T01–T06 complete).
+
+## Current development status
+
+- Planning artifacts are complete and reflect the owner’s decisions of 2026-11-30.
+- `T01` is complete: scaffolding, test runners, environment templates, favicon, Vite proxy, lint/git hygiene, and folder skeleton are in place.
+- `T02` is complete: the Prisma schema matches the target data model, the old migration history was replaced with `20261201113715_init`, and the client was generated into `server/generated/prisma`.
+- `T03` is complete: `npm run seed` creates the initial admin idempotently from `ADMIN_USERNAME`/`ADMIN_PASSWORD`, using bcryptjs at 10 salt rounds and never rewriting an existing password.
+- `T04` is complete: `server/src/app.js` exports the configured Express app; `server/src/server.js` listens and shuts down gracefully; `server/src/index.js` remains the thin entry. Sessions are backed by `connect-pg-simple` (added with `cors`).
+- `T04A` is complete: `activityService.record(tx, event)` writes validated events inside caller transactions, `activityService.list(limit, before?)` reads newest-first with deterministic pagination, and the module exposes no update/delete operations.
+- `T05` is complete: login/logout/me/password-change endpoints validated and tested; auth failures use the standard error shape; password change verifies the stored hash and rejects reuse; logout destroys the session.
+- `T06` is complete: React Router shell with a session-aware `AuthProvider`, protected routes, login page, responsive sidebar/topbar shell, shared state components, and placeholder pages for every MVP route. Styles now live under `client/src/styles/`.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Live business data begins with `T07` and the dashboard summary with `T37`.
+- Next ticket: `T07` (API client and development integration).
+
+## Status legend
+
+- `[ ]` pending
+- `[~]` in progress
+- `[x]` complete
+- `[!]` blocked / decision needed
+
+## Completed tickets
+
+### T01 — Project scaffolding and tooling baseline
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- `client`: `npm run lint` passed; `npm test` passed (1 smoke test); `npm run build` passed.
+- `server`: `npm run lint` passed; `npm test` passed (1 smoke test).
+- A grep over `server` and `client` found no `Post`/`posts` references.
+- `git ls-files` found no tracked `.env`, generated Prisma, `dist`, or `coverage` output.
+- `git check-ignore` confirms `.env` and `server/generated/prisma` are ignored; both `.env.example` files are not ignored.
+- Added `server/src/index.js`, removed `server/src/script.js`, added `.env.example` files, favicon, Vite `/api` proxy, Vitest configs/smoke tests, and the target folder skeleton.
+
+**Notes / decisions:**
+- Test runners: Vitest 5.1.2; client uses jsdom + React Testing Library, server uses Node + Supertest (installed for upcoming API tests).
+- `eslint.config.js` now ignores generated Prisma and coverage output; this fixed the pre-existing server lint failure.
+- Local `server/.env` now contains the documented development variables (ignored, not committed).
+- The client smoke test rendered the mock `App.jsx`; it was replaced in `T06` with routed authentication tests.
+- `npm audit --omit=dev` reports 3 high advisories in `prisma`/`@prisma/config`/`effect` (ReDoS); pre-existing, deferred to a dependency update.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T02 — Reset Prisma schema and initial migration
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- `npx prisma validate` passed before migration.
+- `npx prisma migrate reset --force` applied `20261201113715_init` to a clean local development database; all 12 application tables, 5 enums, relations, indexes, and check constraints were created.
+- `npx prisma generate` succeeded into `server/generated/prisma`; `server/lib/prisma.js` imports the generated client unchanged.
+- `server`: `npm test` passed (13 tests), including the disposable-database migration smoke test and query coverage for every top-level model, `Activity`, and a standalone `InstallationItem`.
+- `server`: `npm run lint` passed.
+- A raw query confirmed `Product` has no stale `quantity` or `description` columns.
+- Owner consented to the destructive reset of the local development database.
+
+**Notes / decisions:**
+- The target model from `docs/02-data-model.md` is implemented; `InstallationItem.productId` is required with a `Product` relation and `invoiceItemId` is optional.
+- Added `ActivityType` and the append-only `Activity` model.
+- Added database check constraints for documented numeric invariants: non-negative stock counters, `onHand >= reserved`, positive document/installation quantities, non-negative reconciliation counters, and `releasedQty >= consumedQty + returnedQty + damagedQty`.
+- Append-only enforcement for `Activity` remains a service-layer responsibility (`T04A`); no database trigger was added so test cleanup and operational maintenance are not obstructed.
+- `server/tests/schema.test.js` creates a uniquely named temporary PostgreSQL database, runs `prisma migrate deploy`, executes the model queries, and drops the database afterwards; it does not touch the development database.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T03 — Idempotent admin seed
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- Added `server/scripts/seed-admin.js` and the `npm run seed` script.
+- `server`: `npm run lint` passed; `npm test` passed (25 tests), including new unit tests for validation, password hashing, idempotent skip, and concurrent duplicate handling, plus an integration test against a disposable PostgreSQL database.
+- Manual CLI run against a throwaway database: the first run created exactly one admin; a second run with a different password skipped and left the original hash unchanged; the original password verified and the replacement did not.
+- Missing `ADMIN_USERNAME` and a too-short `ADMIN_PASSWORD` both exited with status 1 and a clear `Admin seed failed: ...` message.
+- The throwaway database was dropped after manual verification; the development database was not touched by tests.
+
+**Notes / decisions:**
+- Validation reuses `auth.service` rules: usernames are 3–30 characters from `[a-zA-Z0-9._-]`; passwords are 8–72 characters and not whitespace-only.
+- Idempotency uses a username lookup before create; a concurrent `P2002` unique-constraint failure is treated as a successful skip, and the existing password is never rewritten.
+- Seed output names the affected username but never the plaintext password.
+- `server/.env.example` and `README.md` now document that the admin variables are seed-only and that the seed is safe to rerun.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T04 — Express application foundation
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- `server`: `npm run lint` passed; `npm test` passed (33 tests across 5 files).
+- Added Supertest coverage for `GET /api/health` (`200` JSON), unknown routes (`404` standard error shape), malformed JSON (`400 VALIDATION_ERROR`), CORS allow/deny behavior, cookie attributes, production `Secure` cookies over HTTPS, and session persistence across two independent app instances.
+- Session persistence is verified against a disposable PostgreSQL database: a login through one app instance is read through a second instance via `/api/auth/me`.
+- Manual start/stop smoke test: `PORT=3100 node src/index.js` served `200 {"status":"ok"}` and the standard 404 body, then exited with status 0 on `SIGTERM`.
+- Production error handling is covered by a Supertest case proving a thrown error returns `500 INTERNAL_ERROR` with a generic message and no stack/detail leak.
+
+**Notes / decisions:**
+- Added `cors` and `connect-pg-simple` dependencies.
+- `src/config/env.js` centralizes environment parsing and fails fast when `DATABASE_URL` or `SESSION_SECRET` is missing.
+- `createApp()` is exported alongside the default app so tests (and future workers) can build independent instances; the default app is created without listening.
+- Sessions use the `session` table created automatically by `connect-pg-simple`; the cookie is named `solarflow.sid`, `httpOnly`, `sameSite=lax`, 7-day max age, and `secure` only in production. `trust proxy` is enabled for Render.
+- `src/middlewares/asyncHandler.js` forwards rejected promises to the centralized error middleware. `src/middlewares/errorHandler.js` owns the documented `{ error: { code, message, details } }` shape, maps malformed JSON to `VALIDATION_ERROR`, and hides unexpected error messages in production.
+- `src/server.js` closes the HTTP server, session store, and Prisma client on `SIGINT`/`SIGTERM`, with a 10-second forced-shutdown fallback.
+- Auth routes are mounted at `/api/auth`; their success/error semantics are intentionally left for `T05`.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T04A — Activity event foundation
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- `server`: `npm run lint` passed; `npm test` passed (65 tests across 7 files), including 25 unit tests and 7 disposable-database integration tests for the activity module.
+- Unit tests cover every documented `ActivityType`, unknown types, missing/blank summaries, optional-field normalisation, and rejection of non-JSON-safe metadata (Dates, functions, `BigInt`, `NaN`/`Infinity`, `undefined`, circular references).
+- Integration tests prove `record(tx, event)` persists inside a caller transaction, a failed transaction leaves no row, earlier rows are unchanged, `list` orders by `createdAt` descending with `id` descending, and `before` paginates without duplicates or skips.
+- A fake transaction client verifies validation happens before any `activity.create` call and that the module exports no update/delete operations.
+
+**Notes / decisions:**
+- Added `server/src/modules/activity/activity.service.js` and usage notes in `server/src/modules/activity/README.md`.
+- Public interface is `record(tx, event)` and `list(limit, before?)`, plus `ACTIVITY_TYPES`, `DEFAULT_ACTIVITY_LIMIT`, and `MAX_ACTIVITY_LIMIT` constants.
+- `record` requires a transaction-capable Prisma client; invalid events raise `HttpError` (`400 VALIDATION_ERROR`).
+- `metadata` must be JSON-safe and is stored as supplied; `entityType` accepts the schema's documented values but is not restricted to them.
+- `list` defaults to 20 rows and rejects limits above 100. `before` is the id of the last row seen; the service resolves its `(createdAt, id)` position so pagination stays deterministic even if ids and timestamps do not align.
+- `PAYMENT_RECORDED` remains a valid reserved type but no module may emit it while `BLK-01` is open.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T05 — Complete authentication API
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- `server`: `npm run lint` passed; `npm test` passed (91 tests across 9 files).
+- New `tests/auth.unit.test.js` covers username/password/login validation details, safe-user projection, bcrypt hash verification, and every `changeUserPassword` rejection path (wrong current password, reused password, invalid new password, missing current password).
+- New `tests/auth.test.js` runs against a disposable PostgreSQL database and covers login success with a session cookie, trimmed usernames, bad credentials (`401`), malformed login input (`400`), unauthenticated `me`/`logout` (`401`), `me` without `passwordHash`, logout clearing the cookie and deleting the stored session row, wrong/reused password rejection, a successful password change that leaves a bcrypt-verifiable hash and invalidates the old password, and absence of a registration route (`404`).
+- Existing `app.test.js` session-persistence, cookie, CORS, and error-middleware tests continue to pass.
+
+**Notes / decisions:**
+- `validateUsername` and `validatePassword` now throw `HttpError` (`400 VALIDATION_ERROR`) with `{ field, message }` details, so the auth module and the admin seed share one validation contract.
+- Login validates a normalized username and requires a non-empty password before Passport runs; bad credentials return `401 UNAUTHORIZED` with the generic message `Invalid username or password`.
+- `authenticateLocal` uses Passport's custom callback so `req.logIn` and failures flow through the centralized error handler instead of returning Passport's default text response.
+- Logout calls `req.logout`, destroys the session, and clears the `solarflow.sid` cookie.
+- `changeUserPassword` now verifies `currentPassword` against the stored hash first, then verifies that `newPassword` is not the same password before hashing and updating.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T06 — Client shell, routing, and auth state
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- `client`: `npm run lint` passed; `npm test` passed (6 React Testing Library tests in `client/src/app/App.test.jsx`); `npm run build` passed.
+- The RTL suite covers the `/auth/me` session check on mount, redirect of unauthenticated visitors from a protected route to `/login`, successful sign-in and navigation to the dashboard, return to the originally requested page after sign-in, display of the API error message on a failed sign-in, and sign-out returning to `/login`.
+- Manual responsive check rendered the login screen and shell at `1440×900`, `900×900`, and `600×900` in headless Firefox: the sidebar narrows at `≤950px`, becomes an icon rail with the login form stacked at `≤650px`/`≤860px`, and no horizontal overflow or clipped controls were observed.
+- `npm audit --omit=dev` still reports `0` vulnerabilities in the client; `react-router-dom@7.18.7` is the only new runtime dependency.
+
+**Notes / decisions:**
+- Added `react-router-dom` and replaced the mock `App.jsx` with a routed application. `AppRoutes` is exported separately from the `BrowserRouter`/`AuthProvider` wrapper so tests can use `MemoryRouter`.
+- `AuthProvider` lives in `client/src/app/AuthContext.jsx`; the context object and `useAuth` hook are split into `authContext.js` and `useAuth.js` to satisfy the React Fast Refresh lint rule. Context exposes `user`, `loading`, `login`, `logout`, and `changePassword`, and checks `/api/auth/me` once on mount.
+- `ProtectedRoute` waits for the session check before redirecting, so a refresh does not flash the login page. The login page records the blocked location and returns to it after authentication.
+- Routes exist for `/login`, the dashboard, and every documented inventory, customer, quotation, invoice, installation, and warranty path, including `/quotations/new`, each `/:id` detail route, and a protected `*` not-found page.
+- The shell keeps the responsive green design and sidebar/topbar structure from the mock. The sidebar lists Dashboard, Inventory, Customers, Quotations, Installations, Invoices, and Warranties; the topbar shows the route breadcrumb, an alerts affordance, and a keyboard-operable user menu with sign-out.
+- Styles now live in `client/src/styles/` (`base.css`, `layout.css`, `components.css`, imported by `index.css`). No inline `<style>` block remains in `App.jsx`.
+- Added shared `LoadingState`, `ErrorState`, `EmptyState`, `PageHeader`, and `PlaceholderPage` components. All business pages use empty states; no hardcoded inventory, activity, metric, or customer data remains.
+- `client/src/services/api.js` was introduced as the single fetch wrapper (`credentials: "include"`, JSON serialisation, normalized `ApiError`) with `auth.js` on top, because `AuthContext` needs it immediately. `T07` remains pending for production `VITE_API_URL` handling, proxy verification, and the dedicated API-client test suite.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
+## In-progress tickets
+
+None.
+
+## Pending tickets
+
+> A ticket that depends on a blocked ticket inherits that block until the dependency is resolved. The status column marks direct blockers only.
+
+### M1 — Foundation & Authentication
+
+| ID | Title | Status |
+|---|---|---|
+| T01 | Project scaffolding and tooling baseline | `[x]` |
+| T02 | Reset Prisma schema and initial migration | `[x]` |
+| T03 | Idempotent admin seed | `[x]` |
+| T04 | Express application foundation | `[x]` |
+| T04A | Activity event foundation | `[x]` |
+| T05 | Complete authentication API | `[x]` |
+| T06 | Client shell, routing, and auth state | `[x]` |
+| T07 | API client and development integration | `[ ]` |
+| T08 | Authentication end-to-end verification | `[ ]` |
+
+### M2 — Products & Inventory
+
+| ID | Title | Status |
+|---|---|---|
+| T09 | Product CRUD backend | `[ ]` |
+| T10 | Inventory ledger and stock operations | `[ ]` |
+| T11 | Reservation allocator deep module | `[ ]` |
+| T12 | Inventory alerts and allocation API | `[ ]` |
+| T13 | Inventory frontend | `[ ]` |
+| T14 | Inventory end-to-end verification | `[ ]` |
+
+### M3 — Customers
+
+| ID | Title | Status |
+|---|---|---|
+| T15 | Customer CRUD backend | `[ ]` |
+| T16 | Customer frontend | `[ ]` |
+| T17 | Customer end-to-end verification | `[ ]` |
+
+### M4 — Quotations
+
+| ID | Title | Status |
+|---|---|---|
+| T18 | Quotation backend core | `[ ]` |
+| T19 | Quotation approval and rejection | `[ ]` |
+| T20 | Quotation PDF | `[ ]` |
+| T21 | Quotation frontend | `[ ]` |
+| T22 | Quotation end-to-end verification | `[ ]` |
+
+### M5 — Invoices
+
+| ID | Title | Status |
+|---|---|---|
+| T23 | Invoice conversion and read API | `[ ]` |
+| T24 | Invoice approval, reservation, and void | `[ ]` |
+| T25 | Invoice PDF | `[ ]` |
+| T26 | Invoice frontend | `[ ]` |
+| T27 | Invoice end-to-end verification | `[ ]` |
+
+### M6 — Installations
+
+| ID | Title | Status |
+|---|---|---|
+| T28 | Installation creation and status API | `[ ]` |
+| T29 | Release, consume, return, and damage API | `[!]` invoice-backed lines can proceed; standalone lines blocked by `BLK-02` |
+| T30 | Installation completion and warranty creation | `[!]` invoice-backed completion can proceed; standalone lines blocked by `BLK-02` |
+| T31 | Installation frontend | `[ ]` |
+| T32 | Installation end-to-end verification | `[ ]` |
+
+### M7 — Warranties
+
+| ID | Title | Status |
+|---|---|---|
+| T33 | Warranty query, update, and status API | `[ ]` |
+| T34 | Warranty frontend and alerts | `[ ]` |
+| T35 | Warranty end-to-end verification | `[ ]` |
+
+### M8 — Dashboard & Alerts
+
+| ID | Title | Status |
+|---|---|---|
+| T36 | Dashboard summary backend | `[!]` non-payment activity can proceed; payment events blocked by `BLK-01` |
+| T37 | Dashboard frontend | `[ ]` |
+| T38 | Dashboard and alerts end-to-end verification | `[ ]` |
+
+### M9 — Hardening & Delivery
+
+| ID | Title | Status |
+|---|---|---|
+| T39 | Cross-module business workflow E2E | `[ ]` |
+| T40 | Security, validation, and error audit | `[ ]` |
+| T41 | Data integrity and performance review | `[ ]` |
+| T42 | Deployment configuration and runbook | `[ ]` |
+| T43 | Final acceptance verification | `[ ]` |
+
+## Resolved decisions
+
+Owner decisions recorded 2026-11-30. These are binding for implementation.
+
+| ID | Resolution |
+|---|---|
+| `AMB-01` | `SPEC.md` is canonical; no `specs.md`. |
+| `INC-01` | `InstallationItem` gains required `productId`/`product`; `invoiceItemId` is optional. Validate before migration. |
+| `AMB-02` | Standalone installations are allowed. |
+| `AMB-03` | Dashboard inventory value uses `unitCost`. |
+| `AMB-04` | `express-session` + `connect-pg-simple`; no MemoryStore in production. |
+| `AMB-05` | Expired quotations cannot be approved or converted until validity is extended. |
+| `AMB-06` | Void is blocked while active installations or unreconciled released stock exist. |
+| `AMB-07` | Yearly numbering: `QT-YYYY-0001`, `INV-YYYY-0001`. |
+| `AMB-08` | PDFKit in a dedicated `pdfService`. |
+| `AMB-09` | Append-only activity feed covering document, installation, and inventory events; payments reserved. |
+| `AMB-10` | Pagination default 20, maximum 100. |
+| `INC-02` | Plain CSS; no Tailwind. |
+| `INC-03` | `bcryptjs` (bcrypt-compatible). |
+
+## Remaining blockers and assumptions
+
+| ID | Issue | Affected tickets | Next action |
+|---|---|---|---|
+| `BLK-01` | Payments are outside the MVP, but recent activity must track payment events. | T36 | Confirm whether payments enter scope; until then `PAYMENT_RECORDED` stays reserved and no payment model/endpoints are built. |
+| `BLK-02` | Reservation/release/consume semantics for standalone (invoice-less) installation lines are undefined. | T29, T30, T31, T32 | Define standalone inventory behavior before enabling those actions; creation is supported now. |
+| `ASM-01` | Renewal is modeled as extending `validUntil`; no new quotation is created. | T19 | Confirm or replace with a renewal-document model. |
+| `ASM-02` | Cancellation deducts recorded consumption and returns remaining usable quantities. | T30 | Confirm the cancellation inventory treatment. |
+| `ASM-03` | Yearly numbering applies to quotations/invoices only; installation numbers remain `INS-0001`. | T28 | Confirm installation numbering. |
+| `ASM-04` | Inventory value is `unitCost * onHand`. | T36 | Confirm the quantity basis. |
+| `ASM-05` | An append-only `Activity` table feeds recent activity; movements remain the stock source of truth. | T04A, T36 | Confirm the storage approach. |
+
+## Architectural decisions
+
+### Confirmed by the specification suite and owner decisions
+
+- **AD-01 — Canonical requirements:** `SPEC.md` + `docs/01`–`docs/06` + `PROJECT.md`; no `specs.md`.
+- **AD-02 — Clean migration reset:** Replace the inconsistent migration history with one fresh initial migration.
+- **AD-03 — Modular monolith:** React client, Express API, Prisma/PostgreSQL; feature modules with routes/controller/service.
+- **AD-04 — Deep inventory module:** `reservationAllocator` owns FIFO allocation, partial reservations, and shortages.
+- **AD-05 — Released stock is a subset of reserved:** `RELEASE` is audit-only. `CONSUME` records actual installed quantities without changing stock; completion/cancellation applies the physical deductions. `DAMAGE` deducts immediately.
+- **AD-06 — Immutable invoices:** No edit/delete endpoints; only `PENDING → APPROVED → VOID`, with void blocked while installations or released stock are unreconciled.
+- **AD-07 — Warranty creation:** Completion creates one warranty per consumed installation line; status is computed.
+- **AD-08 — In-app alerts only:** No email/SMS in MVP.
+- **AD-09 — MVP exclusions:** No payments, PWA/offline, photos, suppliers, customer portal, or RBAC. Payment activity is reserved pending `BLK-01`.
+- **AD-10 — Sessions:** `express-session` + `connect-pg-simple`; never MemoryStore in production.
+- **AD-11 — Documents:** PDFKit in `pdfService`; yearly numbering `QT-YYYY-0001` / `INV-YYYY-0001`.
+- **AD-12 — Activity:** Append-only `Activity` feed written through `activityService`; movements remain the stock source of truth.
+- **AD-13 — Pagination:** default 20, maximum 100.
+- **AD-14 — Styling and hashing:** Plain CSS; `bcryptjs` with 10 salt rounds.
+- **AD-15 — Standalone installations:** Allowed with nullable `invoiceItemId` and required `productId`; their inventory actions are pending `BLK-02`.
+
+## Important notes for the next agent
+
+1. Read `state.md`, the effective specification set, and `implementation-plan.md` before touching code.
+2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
+3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
+4. Update this file after every ticket: status, verification notes, decisions, and blockers.
+5. `T01`–`T06` are complete. Start with `T07`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+6. The repository already had uncommitted changes before planning. Do not revert or delete them.
+7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
+8. Use a disposable PostgreSQL database for server tests; never test against production.
+9. Keep `server/generated/prisma/` and `.env` out of git.
+10. `client/src/app/App.jsx` is now a routed shell with placeholder pages. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
+11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
+
+## Change log
+
+| Date | Change |
+|---|---|
+| 2026-11-29 | Created `implementation-plan.md` and `state.md`. No application functionality implemented. |
+| 2026-11-30 | Recorded owner decisions `AMB-01`–`AMB-10`, `INC-01`–`INC-03`; updated specs, plan, README, and `PROJECT.md`. Added `T04A` and open blockers `BLK-01`, `BLK-02`, assumptions `ASM-01`–`ASM-05`. |
+| 2026-12-01 | Completed `T01`: added the server entry, removed the stale Prisma demo, added test runners and smoke tests, environment templates, favicon/metadata, Vite `/api` proxy, lint/git ignores, and the target folder skeleton. Lint, tests, and client build pass. |
+| 2026-12-01 | Completed `T03`: added the idempotent `npm run seed` admin script with validation, bcrypt hashing, safe reruns, unit tests, and disposable-database integration tests. Lint and server tests pass. |
+| 2026-12-01 | Completed `T04`: added the configured Express app, PostgreSQL-backed sessions, Passport middleware, CORS, health route, centralized 404/error handling, async wrapper, graceful shutdown, and Supertest coverage including cross-instance session persistence. Lint and server tests pass. |
+| 2026-12-01 | Completed `T04A`: added the append-only `activityService` (`record`/`list`), event validation with JSON-safe metadata, deterministic cursor pagination, module usage notes, and unit/integration tests including transaction rollback. Lint and server tests pass. |
+| 2026-12-01 | Completed `T05`: fixed password-change verification and reuse rejection, added login validation and standard auth error responses, destroyed the session on logout, hardened `requireAuth`, and added unit plus disposable-database Supertest coverage for login, logout, `me`, password change, and the absence of registration. Lint and server tests pass. |
+| 2026-12-01 | Completed `T06`: added `react-router-dom`, a session-aware `AuthProvider`/`useAuth`, protected routes, the login page, the responsive shell, shared loading/error/empty components, placeholder pages for every MVP route, a minimal fetch wrapper, and RTL auth tests. Moved all styles into `client/src/styles/`. Lint, client tests, build, and responsive rendering checks pass. |
