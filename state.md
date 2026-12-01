@@ -20,7 +20,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M1 — Foundation & Authentication** — complete (T01–T08 complete).
 
-**M2 — Products & Inventory** — in progress (T09–T12 complete).
+**M2 — Products & Inventory** — in progress (T09–T13 complete).
 
 ## Current development status
 
@@ -38,8 +38,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T10` is complete: `inventoryService` applies all seven documented movement effects transactionally; stock-in and signed adjustments append ledger rows and activity events; movement history supports product/type/date filters and pagination; invalid adjustments return `409 INVALID_STATE` without writing.
 - `T11` is complete: `reservationAllocator.allocateReservations(tx, productIds?)` reserves approved invoice items FIFO, supports partial reservations and shortages, is idempotent, writes `RESERVE` movements and `INVENTORY_RESERVATION` activity events, and guards against concurrent double-reservation.
 - `T12` is complete: `GET /api/inventory/alerts` reports products whose non-zero threshold is at or above availability; `POST /api/inventory/reservations/allocate` exposes the idempotent allocator with an optional product filter; stock-in and positive adjustments now invoke the allocator in the same transaction.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth is the first live API slice; the dashboard summary begins with `T37`.
-- Next ticket: `T13` (inventory frontend).
+- `T13` is complete: the inventory page is live against `/api/products` and `/api/inventory`, with search, low-stock filtering, pagination, product create/edit, stock receipts, adjustments with a required reason, per-product movement history, and shared `Modal`/`FormField`/`StatusBadge` components. RTL tests and a headless-Chrome smoke test pass.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth and inventory are live API slices; the dashboard summary begins with `T37`.
+- Next ticket: `T14` (inventory end-to-end verification).
 
 ## Status legend
 
@@ -321,6 +322,28 @@ SolarFlow is an admin-only business management system for a solar installation b
 - Allocation runs after the receipt/adjustment activity event, so the feed shows the stock operation followed by any reservations it enabled.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T13 — Inventory frontend
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `client/src/services/products.js`, `inventory.js`, and a shared `query.js` query-string helper. All inventory HTTP traffic goes through `services/api.js`; no component calls `fetch` directly or hardcodes an API host.
+- Replaced the inventory placeholder with a live page: search by name/SKU, low-stock filter, 20-row server pagination, availability from the API, low-stock badges from `isLowStock`, product create/edit forms, stock-in and adjustment modals, and per-product movement history.
+- Added shared `Modal`, `FormField`, and `StatusBadge` components. Modals close on Escape/overlay click, restore focus, and every input has a label; the product table scrolls horizontally rather than overflowing the page.
+- Product edits never expose or submit `onHand`/`reserved`. Adjustment submission is blocked client-side until a non-zero delta and a reason are present, matching the server contract.
+- Loading, empty, error-with-retry, and success states are implemented for the product list, forms, and movement history. Successful receipts include any units reserved for approved invoices.
+- `client`: `npm test` passed (4 files, 27 tests), including 7 new RTL tests for list rendering, API availability/low-stock badges, search and low-stock filters, required product fields, adjustment reason validation, movement history, list error/retry, and product-create success.
+- `client`: `npm run lint` passed; `npm run build` passed.
+- Manual browser smoke test used a disposable local API stub (the environment still has no PostgreSQL service) behind the Vite dev server and headless Chrome. It passed: product rows render from the API; panel availability `8` and the Inverter `Low stock` badge match API data; receiving 3 units updated on-hand from 10 to 13 and showed success; an adjustment without a reason was blocked; a `-1` adjustment with a reason updated on-hand to 12; movement history showed the stock-in and adjustment reasons; and the layout had no page-level horizontal overflow at 1440, 900, and 600 px.
+- `App.test.jsx` now supplies the inventory list response when the sign-in test lands on `/inventory`.
+
+**Notes / decisions:**
+- `product.isLowStock` and `available` are consumed directly from the product API response; the client does not recompute low-stock status with a different rule.
+- The inventory page does not yet surface the `GET /api/inventory/alerts` list separately; row badges come from the same product serializer. The dashboard alert slice remains scheduled for `T37`.
+- Movement history uses `GET /api/inventory/movements?productId=...` with 10-row pagination inside the modal rather than the product detail's recent-movement array, so history is not capped at the product detail limit.
+- The browser smoke test used a contract-faithful stub because PostgreSQL is unavailable in this environment. Server-side product, ledger, allocation, and alert behavior remains covered by the existing Supertest suites.
+- No server code, schema, migration, or specification file was modified; no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -351,7 +374,7 @@ None.
 | T10 | Inventory ledger and stock operations | `[x]` |
 | T11 | Reservation allocator deep module | `[x]` |
 | T12 | Inventory alerts and allocation API | `[x]` |
-| T13 | Inventory frontend | `[ ]` |
+| T13 | Inventory frontend | `[x]` |
 | T14 | Inventory end-to-end verification | `[ ]` |
 
 ### M3 — Customers
@@ -476,12 +499,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T12` are complete; M1 is closed and M2 is in progress. Start with `T13`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T13` are complete; M1 is closed and M2 is nearly closed. Start with `T14`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is now a routed shell with placeholder pages. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
+10. `client/src/app/App.jsx` is a routed shell. Auth and inventory are live against the API; the other business pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -502,3 +525,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-01 | Completed `T10`: added the append-only inventory ledger service covering all seven movement effects, stock-in and adjustment endpoints with transactional activity events, movement listing with product/type/date filters and pagination, invariant enforcement, and optimistic concurrency guards. Extracted shared pagination and added 49 unit plus 23 disposable-PostgreSQL tests. Server lint and all 231 tests pass. Also recorded the existing `T09` completion for ledger consistency. |
 | 2026-12-02 | Completed `T11`: added the transaction-safe FIFO reservation allocator with partial reservations, shortage reporting, idempotency, and optimistic conflict guards, plus 23 unit and 8 disposable-PostgreSQL tests. Server lint and all 262 tests passed. |
 | 2026-12-02 | Completed `T12`: added low-stock alerts and the idempotent manual allocation API, and wired the allocator into stock-in and positive adjustments. Added 16 Supertest and 4 unit tests, updated the allocator test for automatic allocation after stock-in, and confirmed server lint plus all 282 tests pass. |
+| 2026-12-02 | Completed `T13`: replaced the inventory placeholder with the live product list, search/low-stock filters, pagination, create/edit, stock-in and adjustment modals, and per-product movement history. Added shared modal/form/badge components, 7 RTL tests, and a headless-Chrome UI smoke test. Client lint, all 27 tests, and the production build pass. |

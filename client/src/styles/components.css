@@ -127,7 +127,9 @@
   font-weight: 600;
 }
 
-.form-field input {
+.form-field input,
+.form-field textarea,
+.form-field select {
   width: 100%;
   padding: 11px 13px;
   border: 1px solid #d8e2dc;
@@ -137,7 +139,13 @@
   font-size: 13px;
 }
 
-.form-field input:focus {
+.form-field textarea {
+  resize: vertical;
+}
+
+.form-field input:focus,
+.form-field textarea:focus,
+.form-field select:focus {
   border-color: #5aa87c;
   box-shadow: 0 0 0 3px #d8efe2;
   outline: none;

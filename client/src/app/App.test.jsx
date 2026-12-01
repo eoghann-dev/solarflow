@@ -93,6 +93,7 @@ describe('authentication flow', () => {
     fetch
       .mockResolvedValueOnce(jsonResponse(unauthorized, 401))
       .mockResolvedValueOnce(jsonResponse({ message: 'Login successful', user: testUser }))
+      .mockResolvedValueOnce(jsonResponse({ items: [], total: 0 }))
 
     renderApp(['/inventory'])
 
