@@ -20,7 +20,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M1 — Foundation & Authentication** — complete (T01–T08 complete).
 
-**M2 — Products & Inventory** — in progress (T09–T13 complete).
+**M2 — Products & Inventory** — complete (T09–T14 complete).
+
+**M3 — Customers** — next (T15–T17 pending).
 
 ## Current development status
 
@@ -39,8 +41,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T11` is complete: `reservationAllocator.allocateReservations(tx, productIds?)` reserves approved invoice items FIFO, supports partial reservations and shortages, is idempotent, writes `RESERVE` movements and `INVENTORY_RESERVATION` activity events, and guards against concurrent double-reservation.
 - `T12` is complete: `GET /api/inventory/alerts` reports products whose non-zero threshold is at or above availability; `POST /api/inventory/reservations/allocate` exposes the idempotent allocator with an optional product filter; stock-in and positive adjustments now invoke the allocator in the same transaction.
 - `T13` is complete: the inventory page is live against `/api/products` and `/api/inventory`, with search, low-stock filtering, pagination, product create/edit, stock receipts, adjustments with a required reason, per-product movement history, and shared `Modal`/`FormField`/`StatusBadge` components. RTL tests and a headless-Chrome smoke test pass.
+- `T14` is complete: the inventory slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Product creation, receipts, adjustments, low-stock alerts, FIFO allocation, idempotency, movement history, and the `available = onHand - reserved` invariant all passed. Evidence is in `docs/verification/T14-inventory.md`.
 - The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth and inventory are live API slices; the dashboard summary begins with `T37`.
-- Next ticket: `T14` (inventory end-to-end verification).
+- Next ticket: `T15` (customer CRUD backend); M2 is closed.
 
 ## Status legend
 
@@ -344,6 +347,25 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The browser smoke test used a contract-faithful stub because PostgreSQL is unavailable in this environment. Server-side product, ledger, allocation, and alert behavior remains covered by the existing Supertest suites.
 - No server code, schema, migration, or specification file was modified; no new blockers or ambiguities were introduced.
 
+### T14 — Inventory end-to-end verification
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `server/tests/inventory.e2e.test.js`, which provisions a throwaway PostgreSQL database and drives the inventory slice through the real Express app: product creation, stock receipt, positive/negative adjustments, rejected invalid adjustments, low-stock alert boundaries (including the zero-threshold opt-out), FIFO manual allocation, partial reservation/shortage reporting, automatic allocation after stock-in, idempotent reruns, and newest-first movement history.
+- The E2E test asserts `available = onHand - reserved` after every operation, verifies the stored product counters and invoice-item `reservedQty` values, and confirms rejected operations write no movement.
+- `server`: `npm test` passed (16 files, 284 tests); `npm run lint` passed.
+- `client`: `npm test` passed (4 files, 27 tests); `npm run lint` passed; `npm run build` passed.
+- A headless-Chrome smoke test ran the live Vite client through the Vite `/api` proxy against the real Express API and PostgreSQL. All 12 checks passed: seeded login; product creation with the low-stock badge; receipt of 10 units triggering an 8-unit FIFO reservation with `onHand=10`, `reserved=8`, `available=2`; movement history showing the receipt and reserve; required adjustment reason and a successful `-1` adjustment; a second approved invoice, manual allocation of the last available unit, and an idempotent rerun with no extra movement; reload showing `onHand=9`, `reserved=9`, `available=0`; API availability invariant and alert inclusion; low-stock filtering; matching invoice-item reservations; and no horizontal overflow at 1440px/600px or browser runtime errors.
+- Full evidence and the acceptance checklist mapping are in `docs/verification/T14-inventory.md`.
+- No application code changes were required; no inventory defects were found.
+
+**Notes / decisions:**
+- The invoice module is not implemented until T23, so the E2E test and browser smoke test create approved invoice fixtures directly through Prisma. These are verification fixtures only; no invoice endpoints or product behavior were added.
+- The verification environment used a portable PostgreSQL 17.6 local cluster on `localhost:5432`; it was removed after verification. Server tests continue to use disposable databases and never touch development or production data.
+- The committed E2E test complements the existing inventory integration tests by asserting the whole workflow and the availability invariant at each step, rather than individual endpoints in isolation.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -375,7 +397,7 @@ None.
 | T11 | Reservation allocator deep module | `[x]` |
 | T12 | Inventory alerts and allocation API | `[x]` |
 | T13 | Inventory frontend | `[x]` |
-| T14 | Inventory end-to-end verification | `[ ]` |
+| T14 | Inventory end-to-end verification | `[x]` |
 
 ### M3 — Customers
 
@@ -499,7 +521,7 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T13` are complete; M1 is closed and M2 is nearly closed. Start with `T14`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T14` are complete; M1 and M2 are closed. Start with `T15` (customer CRUD backend). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -526,3 +548,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T11`: added the transaction-safe FIFO reservation allocator with partial reservations, shortage reporting, idempotency, and optimistic conflict guards, plus 23 unit and 8 disposable-PostgreSQL tests. Server lint and all 262 tests passed. |
 | 2026-12-02 | Completed `T12`: added low-stock alerts and the idempotent manual allocation API, and wired the allocator into stock-in and positive adjustments. Added 16 Supertest and 4 unit tests, updated the allocator test for automatic allocation after stock-in, and confirmed server lint plus all 282 tests pass. |
 | 2026-12-02 | Completed `T13`: replaced the inventory placeholder with the live product list, search/low-stock filters, pagination, create/edit, stock-in and adjustment modals, and per-product movement history. Added shared modal/form/badge components, 7 RTL tests, and a headless-Chrome UI smoke test. Client lint, all 27 tests, and the production build pass. |
+| 2026-12-02 | Completed `T14`: added a committed inventory API E2E workflow test and verified the live UI through headless Chrome against real PostgreSQL. Product creation, receipts, adjustments, low-stock alerts, FIFO allocation, idempotency, movement history, and the availability invariant passed. Server lint and all 284 tests pass; client lint, all 27 tests, and the production build pass. Added `docs/verification/T14-inventory.md` and closed M2. |
