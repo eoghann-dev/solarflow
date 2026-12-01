@@ -5,6 +5,7 @@ import passport from "passport";
 import { assertConfig, getConfig } from "./config/env.js";
 import { configurePassport } from "./modules/auth/passport.js";
 import authRoutes from "./modules/auth/auth.routes.js";
+import inventoryRoutes from "./modules/inventory/inventory.routes.js";
 import productRoutes from "./modules/products/products.routes.js";
 import {
     createErrorHandler,
@@ -55,6 +56,7 @@ export function createApp({ config = getConfig(), store } = {}) {
 
     app.use("/api/auth", authRoutes);
     app.use("/api/products", productRoutes);
+    app.use("/api/inventory", inventoryRoutes);
 
     app.use(notFoundHandler);
     app.use(createErrorHandler({ isProduction: config.isProduction }));

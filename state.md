@@ -20,6 +20,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M1 — Foundation & Authentication** — complete (T01–T08 complete).
 
+**M2 — Products & Inventory** — in progress (T09–T10 complete).
+
 ## Current development status
 
 - Planning artifacts are complete and reflect the owner’s decisions of 2026-11-30.
@@ -32,8 +34,10 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T06` is complete: React Router shell with a session-aware `AuthProvider`, protected routes, login page, responsive sidebar/topbar shell, shared state components, and placeholder pages for every MVP route. Styles now live under `client/src/styles/`.
 - `T07` is complete: one credentialed API wrapper with normalized errors, non-JSON/empty-response handling, production `VITE_API_URL` support, a dedicated unit suite, a live HTTP integration check, and a verified Vite `/api` proxy.
 - `T08` is complete: the full authentication slice was verified from headless Chrome through the Vite proxy, Express/Passport, and PostgreSQL, including login, session restore, password change, logout, server/client guards, the absence of registration, and session persistence across a real server process restart. Evidence is in `docs/verification/T08-authentication.md`.
+- `T09` is complete: the product module provides CRUD, derived availability, search and low-stock filters, pagination, stock-counter edit protection, and reference-safe deletion, with unit and disposable-database Supertest coverage.
+- `T10` is complete: `inventoryService` applies all seven documented movement effects transactionally; stock-in and signed adjustments append ledger rows and activity events; movement history supports product/type/date filters and pagination; invalid adjustments return `409 INVALID_STATE` without writing.
 - The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth is the first live API slice; the dashboard summary begins with `T37`.
-- Next ticket: `T09` (product CRUD backend).
+- Next ticket: `T11` (reservation allocator deep module).
 
 ## Status legend
 
@@ -236,6 +240,40 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The pre-existing root-lint tooling gap from T07 remains: the root `eslint.config.js` imports packages that are not installed at the repository root. Lint was run by temporarily exposing the client dev dependencies at the root; no source fix was needed. This is not introduced by `T08`.
 - No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T09 — Product CRUD backend
+
+**Completed:** 2026-12-01 (recorded during the T10 ledger update)
+
+**Verification:**
+- The product module under `server/src/modules/products` implements create, list, get, update, and delete with the standard auth/error conventions.
+- List responses include derived `available`, `isLowStock`, search by name/SKU, the `lowStock` filter, and pagination defaulting to 20 with a maximum of 100.
+- Product updates reject direct `onHand`/`reserved` edits; referenced products return `409 CONFLICT` on delete.
+- `server/tests/products.unit.test.js` and `server/tests/products.test.js` pass as part of the full 231-test server suite.
+
+**Notes / decisions:**
+- The ticket was already marked `[x]` and its code/tests were present when T10 began; this entry records that existing completion so the ledger is internally consistent.
+
+### T10 — Inventory ledger and stock operations
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- Added `server/src/modules/inventory/` with `inventory.service.js`, `inventory.controller.js`, and `inventory.routes.js`, mounted at `/api/inventory`; every route requires a session.
+- `inventoryService.applyMovement(tx, input)` implements all seven documented effects: `STOCK_IN` and `ADJUSTMENT` change `onHand`; `RESERVE`/`RETURN` change `reserved`; `CONSUME`/`DAMAGE` decrement both; `RELEASE` is audit-only. It validates the projected `onHand >= reserved >= 0` invariant before writing.
+- `POST /api/inventory/stock-in` increases `onHand`, appends exactly one `STOCK_IN` movement, and writes an `INVENTORY_RECEIPT` activity row in the same transaction.
+- `POST /api/inventory/adjustments` applies the signed delta, requires a reason, appends one `ADJUSTMENT` movement, and writes an `INVENTORY_ADJUSTMENT` activity row in the same transaction.
+- Adjustments that would make `onHand < reserved` or `onHand < 0` return `409 INVALID_STATE`; validation failures return `400 VALIDATION_ERROR`; unknown products return `404 NOT_FOUND`. Rejected operations leave counters, movements, and activity unchanged.
+- `GET /api/inventory/movements` returns `{ items, total }` newest-first with product context and supports `productId`, `type`, `from`, `to`, `page`, and `limit` (default 20, maximum 100). Date-only `to` values include the whole UTC day.
+- No update or delete route or service operation exists for movement rows; a test asserts mutation routes return `404` and the service exposes no update/delete exports.
+- `server`: `npm run lint` passed; `npm test` passed (13 files, 231 tests), including 49 inventory unit tests and 23 disposable-PostgreSQL Supertest tests.
+
+**Notes / decisions:**
+- Counter writes use an optimistic `updateMany` guarded by the counters that were read; a concurrent change returns `409 CONFLICT` instead of silently overwriting stock. This is covered by a unit test.
+- The stock-in payload's `reference` and `notes` are combined into the ledger's free-text `reason` (the schema has no separate columns) and retained individually in the activity metadata.
+- Stock-in and positive adjustments do **not** invoke the reservation allocator yet. `T12` explicitly wires the allocator into those operations after `T11` defines it, so T10 keeps allocation out of scope.
+- Extracted the shared pagination parser to `server/src/lib/pagination.js`; `products.service` re-exports it for compatibility, and the existing product suites still pass.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -263,7 +301,7 @@ None.
 | ID | Title | Status |
 |---|---|---|
 | T09 | Product CRUD backend | `[x]` |
-| T10 | Inventory ledger and stock operations | `[ ]` |
+| T10 | Inventory ledger and stock operations | `[x]` |
 | T11 | Reservation allocator deep module | `[ ]` |
 | T12 | Inventory alerts and allocation API | `[ ]` |
 | T13 | Inventory frontend | `[ ]` |
@@ -391,7 +429,7 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T08` are complete; M1 is closed. Start with `T09`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T10` are complete; M1 is closed and M2 is in progress. Start with `T11`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -414,3 +452,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-01 | Completed `T06`: added `react-router-dom`, a session-aware `AuthProvider`/`useAuth`, protected routes, the login page, the responsive shell, shared loading/error/empty components, placeholder pages for every MVP route, a minimal fetch wrapper, and RTL auth tests. Moved all styles into `client/src/styles/`. Lint, client tests, build, and responsive rendering checks pass. |
 | 2026-12-01 | Completed `T07`: hardened `services/api.js` with credentialed JSON requests, normalized `ApiError`s, non-JSON/empty-response safety, status fallbacks, and production `VITE_API_URL` handling; added 11 unit tests, a 3-check live HTTP integration suite, and verified the Vite `/api` proxy with login/me/logout cookies. Updated client environment documentation. Lint, tests, and build pass. |
 | 2026-12-01 | Completed `T08`: verified the full authentication slice against a disposable PostgreSQL database with 91 server tests, 20 client tests, lint, and a production build; ran a 17-check headless-Chrome smoke test through the Vite proxy and real Express API; proved session persistence across a real server process restart. Added `docs/verification/T08-authentication.md` and closed M1. No application changes were required. |
+| 2026-12-01 | Completed `T10`: added the append-only inventory ledger service covering all seven movement effects, stock-in and adjustment endpoints with transactional activity events, movement listing with product/type/date filters and pagination, invariant enforcement, and optimistic concurrency guards. Extracted shared pagination and added 49 unit plus 23 disposable-PostgreSQL tests. Server lint and all 231 tests pass. Also recorded the existing `T09` completion for ledger consistency. |
