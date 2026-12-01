@@ -18,7 +18,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 ## Current milestone
 
-**M1 — Foundation & Authentication** — in progress (T01–T06 complete).
+**M1 — Foundation & Authentication** — T07–T08 pending. **M2 — Products & Inventory** — in progress (T09 complete).
 
 ## Current development status
 
@@ -30,8 +30,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T04A` is complete: `activityService.record(tx, event)` writes validated events inside caller transactions, `activityService.list(limit, before?)` reads newest-first with deterministic pagination, and the module exposes no update/delete operations.
 - `T05` is complete: login/logout/me/password-change endpoints validated and tested; auth failures use the standard error shape; password change verifies the stored hash and rejects reuse; logout destroys the session.
 - `T06` is complete: React Router shell with a session-aware `AuthProvider`, protected routes, login page, responsive sidebar/topbar shell, shared state components, and placeholder pages for every MVP route. Styles now live under `client/src/styles/`.
+- `T09` is complete: the authenticated product CRUD API is available at `/api/products`, with search, low-stock filtering, computed availability, 20/100 pagination, reference-safe deletion, and stock-counter protection.
 - The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Live business data begins with `T07` and the dashboard summary with `T37`.
-- Next ticket: `T07` (API client and development integration).
+- Next tickets: `T07` and `T08` (client API integration and auth end-to-end verification) remain pending; `T10` is the next inventory backend ticket after `T09`.
 
 ## Status legend
 
@@ -180,6 +181,28 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `client/src/services/api.js` was introduced as the single fetch wrapper (`credentials: "include"`, JSON serialisation, normalized `ApiError`) with `auth.js` on top, because `AuthContext` needs it immediately. `T07` remains pending for production `VITE_API_URL` handling, proxy verification, and the dedicated API-client test suite.
 - No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T09 — Product CRUD backend
+
+**Completed:** 2026-12-01
+
+**Verification:**
+- Added `server/src/modules/products/` (`products.routes.js`, `products.controller.js`, `products.service.js`) and mounted it at `/api/products` with `requireAuth` on every route.
+- `server`: `npm run lint` passed.
+- `server`: unit suites passed (92 tests across 5 files), including 41 product unit tests for availability, serialization, create/update validation, pagination, low-stock parsing, and id parsing.
+- `server`: every database-backed suite passed in isolation against disposable databases: `app` (8), `auth` (10), `seed-admin` (3), `schema` (12), `activity` (7), and `products` (27).
+- The product integration suite covers unauthenticated access, create/defaults, duplicate SKUs, search by name and SKU, the low-stock filter, availability, default and maximum pagination, detail with recent movements, editable updates, blocked stock-counter edits, duplicate-SKU updates, unreferenced deletion, and `409` deletion when a movement references the product.
+- The local environment had no system PostgreSQL. A Prisma Dev (PGlite) server was used to provide disposable databases; because that server does not isolate separately created databases when suites run concurrently, each database-backed suite was run one file at a time against a fresh server. All passed.
+
+**Notes / decisions:**
+- Availability is always computed as `onHand - reserved`; responses also include a derived `isLowStock` flag (`lowStockThreshold > 0 && available <= lowStockThreshold`).
+- Product list responses are `{ items, total }`; items are ordered by name then id. `search` matches name or SKU case-insensitively. `lowStock=true|1` filters after loading because Prisma cannot compare two columns in a standard `where`.
+- Pagination defaults to `page=1&limit=20`; `limit` above 100 returns `400 VALIDATION_ERROR`.
+- `onHand` is accepted only when creating a product (default `0`); `reserved` is never client-settable. `PATCH` rejects any attempt to send `onHand` or `reserved`.
+- Money inputs accept non-negative numbers or numeric strings with at most two decimals; responses serialize `unitCost` and `unitPrice` as two-decimal strings.
+- Duplicate SKUs return `409 CONFLICT`. Deletion returns `200 { message: "Product deleted" }`; a `P2003` foreign-key restriction is mapped to `409 CONFLICT`.
+- `GET /api/products/:id` includes the 20 most recent inventory movements, newest first.
+- No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -206,7 +229,7 @@ None.
 
 | ID | Title | Status |
 |---|---|---|
-| T09 | Product CRUD backend | `[ ]` |
+| T09 | Product CRUD backend | `[x]` |
 | T10 | Inventory ledger and stock operations | `[ ]` |
 | T11 | Reservation allocator deep module | `[ ]` |
 | T12 | Inventory alerts and allocation API | `[ ]` |
@@ -335,7 +358,7 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T06` are complete. Start with `T07`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T06` and `T09` are complete. `T07` and `T08` remain pending; after them, continue with `T10`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -355,3 +378,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-01 | Completed `T04A`: added the append-only `activityService` (`record`/`list`), event validation with JSON-safe metadata, deterministic cursor pagination, module usage notes, and unit/integration tests including transaction rollback. Lint and server tests pass. |
 | 2026-12-01 | Completed `T05`: fixed password-change verification and reuse rejection, added login validation and standard auth error responses, destroyed the session on logout, hardened `requireAuth`, and added unit plus disposable-database Supertest coverage for login, logout, `me`, password change, and the absence of registration. Lint and server tests pass. |
 | 2026-12-01 | Completed `T06`: added `react-router-dom`, a session-aware `AuthProvider`/`useAuth`, protected routes, the login page, the responsive shell, shared loading/error/empty components, placeholder pages for every MVP route, a minimal fetch wrapper, and RTL auth tests. Moved all styles into `client/src/styles/`. Lint, client tests, build, and responsive rendering checks pass. |
+| 2026-12-01 | Completed `T09`: added the authenticated product CRUD module with search, low-stock filtering, computed availability, 20/100 pagination, recent movements on detail, editable-field validation, stock-counter protection, duplicate-SKU conflicts, and reference-safe deletion. Added 41 unit tests and 27 disposable-database integration tests; lint and all server suites pass. |
