@@ -26,7 +26,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M4 — Quotations** — complete (T18–T22 complete).
 
-**M5 — Invoices** — in progress (T23 complete).
+**M5 — Invoices** — in progress (T23–T24 complete).
 
 ## Current development status
 
@@ -53,8 +53,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T21` is complete: the quotation pages are live against `/api/quotations`, with search/status filters, 20-row pagination, a customer/product builder with quantity and price overrides plus live totals, draft editing, approve/reject actions, validity extension, snapshot-based detail rendering, expired badges, and PDF download. RTL tests and a headless-Chrome smoke test pass.
 - `T22` is complete: the quotation slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and the activity events all passed. Evidence is in `docs/verification/T22-quotations.md`.
 - `T23` is complete: approved quotations convert into immutable `PENDING` invoices with `INV-YYYY-0001` numbers, copied item snapshots, and an `INVOICE_ISSUED` activity event. Authenticated `GET /api/invoices` and `GET /api/invoices/:id` expose items, reservation aggregates, and computed `hasShortage`; no update or delete endpoints exist.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, and quotations are live; the invoice read API is live but its page remains a placeholder until `T26`; the dashboard summary begins with `T37`.
-- Next ticket: `T24` (invoice approval, reservation, and void); M5 is in progress.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, and quotations are live; the invoice API (reads, approval, reservation, void) is live but its page remains a placeholder until `T26`; the dashboard summary begins with `T37`.
+- `T24` is complete: `POST /api/invoices/:id/approve` transitions `PENDING → APPROVED`, sets `approvedAt`, and runs FIFO reservation in the same transaction; partial reservations yield `hasShortage`. `POST /api/invoices/:id/void` requires a reason, blocks active installations and unreconciled released stock with `409 INVALID_STATE`, releases only remaining `reservedQty` through `RETURN` movements, re-runs allocation for freed stock, preserves consumed/returned/damaged history, and records `INVOICE_VOIDED`.
+- Next ticket: `T25` (invoice PDF); M5 is in progress.
 
 ## Status legend
 
@@ -573,6 +574,27 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The invoice read API is live, but the invoice page remains a placeholder until `T26`. Approval, reservation, and void remain `T24` scope.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T24 — Invoice approval, reservation, and void
+
+**Completed:** 2026-12-03
+
+**Verification:**
+- Added authenticated `POST /api/invoices/:id/approve` and `POST /api/invoices/:id/void` with controller and router wiring. Approval accepts only `PENDING` invoices and returns `{ invoice, allocation }`; void returns the same shape and requires `{ reason }`.
+- Approval claims the `PENDING → APPROVED` transition with a guarded `updateMany`, sets `approvedAt`, and runs `reservationAllocator.allocateReservations` inside the same transaction for the invoice's product ids. FIFO ordering still serves older approved demand first, and partial reservations leave the invoice with `hasShortage: true`.
+- Void is terminal and allowed from `PENDING` or `APPROVED`. It requires a non-empty, trimmed reason of at most 500 characters and rejects missing/blank/non-string/over-long input with `400 VALIDATION_ERROR`.
+- Void is blocked with `409 INVALID_STATE` while any linked installation is `PENDING`, `SCHEDULED`, or `IN_PROGRESS`, or while any linked installation item has `outstandingReleased = releasedQty - consumedQty - returnedQty - damagedQty > 0`. Rejected voids leave the invoice, reservations, ledger, and activity untouched.
+- Void releases only each item's remaining `reservedQty` through `RETURN` movements (the only movement that reduces `reserved` without changing `onHand`), resets `invoiceItem.reservedQty` to `0` with guarded writes, and preserves `consumedQty`, `returnedQty`, and `damagedQty`. Freed availability is immediately reallocated to other outstanding approved invoices in FIFO order.
+- Void records one `INVOICE_VOIDED` activity event with invoice number, customer, reason, total, released quantity, per-item release details, reallocated quantity, and `voidedAt`. Invoices remain immutable: no `PATCH` or `DELETE` route was added.
+- `server/tests/invoices.unit.test.js` gained 7 tests for void payload validation, outstanding-released math, active-installation and unreconciled-release blockers, the allowed completed/cancelled case, and release-plan history retention.
+- `server/tests/invoices.test.js` gained 10 disposable-PostgreSQL tests covering approval FIFO reservations and `approvedAt`, partial reservation/shortage then stock-in reallocation, non-pending approval rejection, void release with history retention and the activity event, pending-invoice void, required reason, active-installation blocking for all three statuses, unreconciled-release blocking and reconciliation recovery, reallocation of freed stock, invalid ids, and auth on both new routes.
+- `server`: `npm run lint` passed; `npm test` passed (26 files, 502 tests). The suite ran against a throwaway PostgreSQL 17.6 cluster on `localhost:5432` that was removed after verification.
+
+**Notes / decisions:**
+- Voiding is permitted from `PENDING` as well as `APPROVED`; `VOID` is terminal. The API specification only mandates the installation/released-stock guards, and allowing a pending invoice to be voided avoids stranding an erroneously converted invoice that has no edit or delete endpoint.
+- Reservation release uses `RETURN` movements rather than `RELEASE`, because `RELEASE` is audit-only per `AD-05` and does not change `reserved`. The `RETURN` entry carries `referenceType: "INVOICE"` and the invoice id, and the single `INVOICE_VOIDED` activity row summarises the release.
+- Approval and void responses return `{ invoice, allocation }` so callers can show what was reserved or reallocated without a second request; reads continue to return the invoice directly.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -629,7 +651,7 @@ None.
 | ID | Title | Status |
 |---|---|---|
 | T23 | Invoice conversion and read API | `[x]` |
-| T24 | Invoice approval, reservation, and void | `[ ]` |
+| T24 | Invoice approval, reservation, and void | `[x]` |
 | T25 | Invoice PDF | `[ ]` |
 | T26 | Invoice frontend | `[ ]` |
 | T27 | Invoice end-to-end verification | `[ ]` |
@@ -728,12 +750,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T23` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T24` (invoice approval, reservation, and void). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T24` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T25` (invoice PDF). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, and quotations are live against the API; the invoice read API is live but the invoice, installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion now creates a real `PENDING` invoice; the invoice page remains `T26` scope.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, and quotations are live against the API; the invoice API (reads, approval, reservation, void) is live but the invoice, installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion now creates a real `PENDING` invoice; the invoice page remains `T26` scope.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -765,3 +787,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T21`: replaced the quotation placeholders with live list, builder, and detail pages plus a quotation service and form helpers. Added search/status filters, pagination, customer/product selection, quantity and price overrides, live totals, draft editing, approval with `customerApprovedAt`, rejection, validity extension, expired gating, snapshot rendering, PDF download, and loading/empty/error/success states. Added 16 RTL tests and a 10-check headless-Chrome smoke test. Client lint, all 53 tests, and the production build pass. M4 remains in progress; T22 is next. |
 | 2026-12-02 | Completed `T22`: added a committed quotation API E2E workflow test and verified the live UI through headless Chrome against real PostgreSQL. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and activity events all passed. Server lint and all 450 tests pass; client lint, all 53 tests, and the production build pass. Added `docs/verification/T22-quotations.md` and closed M4. |
 | 2026-12-03 | Completed `T23`: added authenticated invoice reads and approved-quotation conversion. Conversion copies customer/item snapshots into one `PENDING` invoice, marks the quotation `CONVERTED`, uses transactional `INV-YYYY-0001` yearly numbering, and writes `INVOICE_ISSUED`. Lists support customer/status/shortage filters and pagination; details expose item reservation counters, aggregates, and computed `hasShortage`; invoices have no update/delete routes. Added 20 unit and 15 disposable-PostgreSQL Supertest tests. Server lint and all 485 tests pass. M5 remains in progress; T24 is next. |
+| 2026-12-03 | Completed `T24`: added authenticated invoice approval and void. Approval sets `approvedAt` and runs FIFO reservation in the same transaction; void requires a reason, blocks active installations and unreconciled released stock, releases only remaining reservations via `RETURN` movements, reallocates freed stock, retains consumption history, and records `INVOICE_VOIDED`. Added 7 unit and 10 disposable-PostgreSQL Supertest tests. Server lint and all 502 tests pass. M5 remains in progress; T25 is next. |

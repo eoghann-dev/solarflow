@@ -2,15 +2,19 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
     buildInvoiceItemCreate,
+    buildReservationReleasePlan,
     computeInvoiceHasShortage,
     computeInvoiceTotal,
     computeItemRemainingDemand,
+    computeOutstandingReleased,
+    findVoidBlocker,
     formatInvoiceNumber,
     getInvoiceYear,
     nextInvoiceNumber,
     normalizeInvoiceId,
     normalizeShortageFilter,
     serializeInvoice,
+    validateVoidInput,
 } from "../src/modules/invoices/invoices.service.js";
 
 function captureError(callback) {
@@ -302,5 +306,144 @@ describe("shortage filter validation", () => {
         expect(captureError(() => normalizeShortageFilter(1)).code).toBe(
             "VALIDATION_ERROR",
         );
+    });
+});
+
+describe("void payload validation", () => {
+    it("requires a non-empty reason and trims it", () => {
+        expect(validateVoidInput({ reason: "  Duplicate invoice  " })).toEqual({
+            reason: "Duplicate invoice",
+        });
+    });
+
+    it("rejects missing, blank, non-string, and over-long reasons", () => {
+        for (const payload of [
+            undefined,
+            {},
+            { reason: "" },
+            { reason: "   " },
+            { reason: 42 },
+            { reason: "x".repeat(501) },
+        ]) {
+            expect(captureError(() => validateVoidInput(payload)).code).toBe(
+                "VALIDATION_ERROR",
+            );
+        }
+    });
+});
+
+describe("void release planning", () => {
+    it("computes outstanding released stock", () => {
+        expect(
+            computeOutstandingReleased({
+                releasedQty: 5,
+                consumedQty: 2,
+                returnedQty: 1,
+                damagedQty: 0,
+            }),
+        ).toBe(2);
+        expect(
+            computeOutstandingReleased({
+                releasedQty: 3,
+                consumedQty: 1,
+                returnedQty: 1,
+                damagedQty: 1,
+            }),
+        ).toBe(0);
+    });
+
+    it("blocks void while an installation is active", () => {
+        for (const status of ["PENDING", "SCHEDULED", "IN_PROGRESS"]) {
+            const blocker = findVoidBlocker([
+                { id: 4, number: "INS-0004", status, items: [] },
+            ]);
+
+            expect(blocker).toMatchObject({
+                type: "ACTIVE_INSTALLATION",
+                installationId: 4,
+                status,
+            });
+        }
+    });
+
+    it("blocks void while released stock is unreconciled", () => {
+        const blocker = findVoidBlocker([
+            {
+                id: 7,
+                number: "INS-0007",
+                status: "COMPLETED",
+                items: [
+                    {
+                        id: 11,
+                        releasedQty: 4,
+                        consumedQty: 1,
+                        returnedQty: 1,
+                        damagedQty: 0,
+                    },
+                ],
+            },
+        ]);
+
+        expect(blocker).toMatchObject({
+            type: "OUTSTANDING_RELEASED",
+            installationId: 7,
+            installationItemId: 11,
+            outstandingReleased: 2,
+        });
+    });
+
+    it("allows void when installations are finished and reconciled", () => {
+        expect(
+            findVoidBlocker([
+                {
+                    id: 8,
+                    number: "INS-0008",
+                    status: "COMPLETED",
+                    items: [
+                        {
+                            id: 12,
+                            releasedQty: 3,
+                            consumedQty: 2,
+                            returnedQty: 1,
+                            damagedQty: 0,
+                        },
+                    ],
+                },
+                { id: 9, number: "INS-0009", status: "CANCELLED", items: [] },
+            ]),
+        ).toBeNull();
+    });
+
+    it("releases only remaining reservations and keeps item history", () => {
+        const items = [
+            {
+                id: 1,
+                reservedQty: 3,
+                consumedQty: 1,
+                returnedQty: 1,
+                damagedQty: 1,
+            },
+            {
+                id: 2,
+                reservedQty: 0,
+                consumedQty: 2,
+                returnedQty: 0,
+                damagedQty: 0,
+            },
+        ];
+
+        const plan = buildReservationReleasePlan(items);
+
+        expect(plan).toHaveLength(1);
+        expect(plan[0]).toMatchObject({
+            item: { id: 1 },
+            quantity: 3,
+        });
+        expect(items[0]).toMatchObject({
+            reservedQty: 3,
+            consumedQty: 1,
+            returnedQty: 1,
+            damagedQty: 1,
+        });
     });
 });

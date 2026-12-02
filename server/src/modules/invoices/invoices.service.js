@@ -3,6 +3,8 @@ import { prisma } from "../../../lib/prisma.js";
 import { HttpError } from "../../errors.js";
 import { parsePagination } from "../../lib/pagination.js";
 import * as activityService from "../activity/activity.service.js";
+import { applyMovement } from "../inventory/inventory.service.js";
+import { allocateReservations } from "../inventory/reservationAllocator.js";
 import { formatMoney } from "../products/products.service.js";
 import {
     isQuotationExpired,
@@ -10,6 +12,22 @@ import {
 } from "../quotations/quotations.service.js";
 
 export const INVOICE_STATUSES = Object.freeze(["PENDING", "APPROVED", "VOID"]);
+
+// Void is allowed before or after approval; voiding is terminal.
+export const VOIDABLE_INVOICE_STATUSES = Object.freeze([
+    "PENDING",
+    "APPROVED",
+]);
+
+// Installations in these states still expect stock, so the invoice cannot be
+// voided until they are completed or cancelled.
+export const ACTIVE_INSTALLATION_STATUSES = Object.freeze([
+    "PENDING",
+    "SCHEDULED",
+    "IN_PROGRESS",
+]);
+
+const MAX_VOID_REASON_LENGTH = 500;
 
 // Invoice numbering uses its own advisory-lock namespace so it can never
 // collide with the quotation sequence lock.
@@ -49,6 +67,41 @@ function invalidStateError(message, field = "status") {
     ]);
 }
 
+function conflictError() {
+    return new HttpError(
+        409,
+        "CONFLICT",
+        "Invoice stock was updated concurrently; retry the operation",
+    );
+}
+
+function assertObject(value, label) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw validationError(`${label} must be an object`, "body");
+    }
+}
+
+function normalizeOptionalString(value, field, maxLength) {
+    if (value === undefined || value === null) return null;
+
+    if (typeof value !== "string") {
+        throw validationError(`${field} must be a string`, field);
+    }
+
+    const normalized = value.trim();
+
+    if (normalized.length === 0) return null;
+
+    if (normalized.length > maxLength) {
+        throw validationError(
+            `${field} must be ${maxLength} characters or fewer`,
+            field,
+        );
+    }
+
+    return normalized;
+}
+
 function normalizeInteger(value, field, { min = -MAX_INT, max = MAX_INT } = {}) {
     if (value === undefined || value === null || value === "") {
         throw validationError(`${field} is required`, field);
@@ -80,6 +133,26 @@ export function normalizeInvoiceId(id) {
 }
 
 /**
+ * Voiding requires a non-empty reason so the audit trail explains why the
+ * invoice was cancelled.
+ */
+export function validateVoidInput(input) {
+    assertObject(input, "Void payload");
+
+    const reason = normalizeOptionalString(
+        input.reason,
+        "reason",
+        MAX_VOID_REASON_LENGTH,
+    );
+
+    if (!reason) {
+        throw validationError("reason is required to void an invoice", "reason");
+    }
+
+    return { reason };
+}
+
+/**
  * Remaining demand for an invoice line. Consumption is finalized on
  * installation completion, so it reduces the quantity that still needs to be
  * reserved.
@@ -104,6 +177,265 @@ export function computeInvoiceHasShortage(invoice) {
     return (invoice.items ?? []).some(
         (item) => computeItemRemainingDemand(item) > 0,
     );
+}
+
+/**
+ * `outstandingReleased = releasedQty - consumedQty - returnedQty - damagedQty`.
+ * A non-zero value means stock handed to an installation has not been
+ * reconciled, which blocks voiding.
+ */
+export function computeOutstandingReleased(item) {
+    return Math.max(
+        0,
+        Number(item?.releasedQty ?? 0) -
+            Number(item?.consumedQty ?? 0) -
+            Number(item?.returnedQty ?? 0) -
+            Number(item?.damagedQty ?? 0),
+    );
+}
+
+/**
+ * Return the first reason an invoice cannot be voided, or `null` when it is
+ * safe. Active installations and unreconciled released stock both block void.
+ */
+export function findVoidBlocker(installations = []) {
+    for (const installation of installations) {
+        if (ACTIVE_INSTALLATION_STATUSES.includes(installation?.status)) {
+            return {
+                type: "ACTIVE_INSTALLATION",
+                installationId: installation.id,
+                installationNumber: installation.number ?? null,
+                status: installation.status,
+                message: `Invoice cannot be voided while installation ${
+                    installation.number ?? installation.id
+                } is ${installation.status}`,
+            };
+        }
+
+        for (const item of installation?.items ?? []) {
+            const outstandingReleased = computeOutstandingReleased(item);
+
+            if (outstandingReleased > 0) {
+                return {
+                    type: "OUTSTANDING_RELEASED",
+                    installationId: installation.id,
+                    installationNumber: installation.number ?? null,
+                    installationItemId: item.id,
+                    outstandingReleased,
+                    message: `Invoice cannot be voided while installation ${
+                        installation.number ?? installation.id
+                    } has ${outstandingReleased} unit(s) of released stock unreconciled`,
+                };
+            }
+        }
+    }
+
+    return null;
+}
+
+/**
+ * The void release plan only touches the remaining reservation. Consumed,
+ * returned, and damaged quantities are historical and stay untouched.
+ */
+export function buildReservationReleasePlan(items = []) {
+    return items
+        .map((item) => ({
+            item,
+            quantity: Number(item?.reservedQty ?? 0),
+        }))
+        .filter((entry) => entry.quantity > 0);
+}
+
+export async function approveInvoice(id) {
+    const invoiceId = normalizeInvoiceId(id);
+
+    return prisma.$transaction(async (tx) => {
+        const existing = await tx.invoice.findUnique({
+            where: { id: invoiceId },
+            include: invoiceInclude,
+        });
+
+        if (!existing) {
+            throw new HttpError(404, "NOT_FOUND", "Invoice not found");
+        }
+
+        if (existing.status !== "PENDING") {
+            throw invalidStateError("Only pending invoices can be approved");
+        }
+
+        const approvedAt = new Date();
+
+        const claimed = await tx.invoice.updateMany({
+            where: { id: invoiceId, status: "PENDING" },
+            data: { status: "APPROVED", approvedAt },
+        });
+
+        if (claimed.count !== 1) {
+            throw invalidStateError("Only pending invoices can be approved");
+        }
+
+        // Reservation happens in the same transaction as approval. Restricting
+        // the run to the invoice's products is sufficient because the allocator
+        // still serves any older approved demand for those products first.
+        const productIds = [
+            ...new Set(existing.items.map((item) => item.productId)),
+        ];
+
+        const allocation = await allocateReservations(tx, productIds);
+
+        const invoice = await tx.invoice.findUniqueOrThrow({
+            where: { id: invoiceId },
+            include: invoiceInclude,
+        });
+
+        return {
+            invoice: serializeInvoice(invoice),
+            allocation,
+        };
+    });
+}
+
+export async function voidInvoice(id, input) {
+    const invoiceId = normalizeInvoiceId(id);
+    const data = validateVoidInput(input);
+
+    return prisma.$transaction(async (tx) => {
+        const existing = await tx.invoice.findUnique({
+            where: { id: invoiceId },
+            include: {
+                ...invoiceInclude,
+                installations: {
+                    include: { items: true },
+                },
+            },
+        });
+
+        if (!existing) {
+            throw new HttpError(404, "NOT_FOUND", "Invoice not found");
+        }
+
+        if (!VOIDABLE_INVOICE_STATUSES.includes(existing.status)) {
+            throw invalidStateError(
+                "Only pending or approved invoices can be voided",
+            );
+        }
+
+        const blocker = findVoidBlocker(existing.installations);
+
+        if (blocker) {
+            throw invalidStateError(
+                blocker.message,
+                blocker.type === "OUTSTANDING_RELEASED"
+                    ? "releasedQty"
+                    : "status",
+            );
+        }
+
+        const voidedAt = new Date();
+
+        // Claim the transition before touching stock so two concurrent voids
+        // cannot both release reservations.
+        const claimed = await tx.invoice.updateMany({
+            where: {
+                id: invoiceId,
+                status: { in: [...VOIDABLE_INVOICE_STATUSES] },
+            },
+            data: {
+                status: "VOID",
+                voidedAt,
+                voidReason: data.reason,
+            },
+        });
+
+        if (claimed.count !== 1) {
+            throw invalidStateError(
+                "Only pending or approved invoices can be voided",
+            );
+        }
+
+        const plan = buildReservationReleasePlan(existing.items);
+        const released = [];
+
+        for (const { item, quantity } of plan) {
+            // RETURN is the only movement that reduces `reserved` without
+            // changing `onHand`, which is exactly what releasing a voided
+            // invoice's reservation needs.
+            await applyMovement(tx, {
+                productId: item.productId,
+                type: "RETURN",
+                quantity,
+                reason: `Released reservation for voided invoice ${existing.number}`,
+                referenceType: "INVOICE",
+                referenceId: existing.id,
+            });
+
+            const updated = await tx.invoiceItem.updateMany({
+                where: {
+                    id: item.id,
+                    reservedQty: Number(item.reservedQty ?? 0),
+                },
+                data: { reservedQty: 0 },
+            });
+
+            if (updated.count !== 1) {
+                throw conflictError();
+            }
+
+            released.push({
+                invoiceItemId: item.id,
+                productId: item.productId,
+                quantity,
+            });
+        }
+
+        // Freed availability is immediately offered to other outstanding
+        // approved demand, oldest first.
+        const productIds = [
+            ...new Set(plan.map((entry) => entry.item.productId)),
+        ];
+        const allocation =
+            productIds.length > 0
+                ? await allocateReservations(tx, productIds)
+                : { allocated: [], remainingShortages: [] };
+
+        const totalReleased = released.reduce(
+            (sum, entry) => sum + entry.quantity,
+            0,
+        );
+
+        await activityService.record(tx, {
+            type: "INVOICE_VOIDED",
+            entityType: "Invoice",
+            entityId: existing.id,
+            summary: `Invoice ${existing.number} voided: ${data.reason}`,
+            metadata: {
+                invoiceId: existing.id,
+                invoiceNumber: existing.number,
+                customerId: existing.customerId,
+                customerName: existing.customer?.name ?? null,
+                reason: data.reason,
+                itemCount: existing.items.length,
+                total: computeInvoiceTotal(existing.items),
+                releasedQuantity: totalReleased,
+                released,
+                reallocatedQuantity: allocation.allocated.reduce(
+                    (sum, entry) => sum + entry.quantity,
+                    0,
+                ),
+                voidedAt: voidedAt.toISOString(),
+            },
+        });
+
+        const invoice = await tx.invoice.findUniqueOrThrow({
+            where: { id: invoiceId },
+            include: invoiceInclude,
+        });
+
+        return {
+            invoice: serializeInvoice(invoice),
+            allocation,
+        };
+    });
 }
 
 export function computeInvoiceTotal(items = []) {

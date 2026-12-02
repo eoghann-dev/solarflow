@@ -108,6 +108,45 @@ async function convertQuotation(quotationId) {
     return agent.post(`/api/quotations/${quotationId}/convert`);
 }
 
+function approveInvoice(invoiceId) {
+    return agent.post(`/api/invoices/${invoiceId}/approve`);
+}
+
+async function voidInvoice(invoiceId, reason) {
+    return agent
+        .post(`/api/invoices/${invoiceId}/void`)
+        .send(reason === undefined ? {} : { reason });
+}
+
+let installationSequence = 0;
+
+async function createInstallationFixture(invoice, overrides = {}) {
+    installationSequence += 1;
+
+    return prisma.installation.create({
+        data: {
+            number: `INS-TEST-${process.pid}-${installationSequence}`,
+            customerId: invoice.customerId,
+            invoiceId: invoice.id,
+            status: overrides.status ?? "PENDING",
+            items: {
+                create: [
+                    {
+                        productId: invoice.items[0].productId,
+                        invoiceItemId: invoice.items[0].id,
+                        quantity: invoice.items[0].quantity,
+                        releasedQty: overrides.releasedQty ?? 0,
+                        consumedQty: overrides.consumedQty ?? 0,
+                        returnedQty: overrides.returnedQty ?? 0,
+                        damagedQty: overrides.damagedQty ?? 0,
+                    },
+                ],
+            },
+        },
+        include: { items: true },
+    });
+}
+
 async function clearBusinessData() {
     await prisma.warranty.deleteMany();
     await prisma.installationItem.deleteMany();
@@ -175,6 +214,8 @@ describe("invoice route authentication", () => {
         const responses = await Promise.all([
             request(app).get("/api/invoices"),
             request(app).get("/api/invoices/1"),
+            request(app).post("/api/invoices/1/approve"),
+            request(app).post("/api/invoices/1/void").send({ reason: "x" }),
             request(app).post("/api/quotations/1/convert"),
         ]);
 
@@ -633,3 +674,443 @@ describe("invoice reads", () => {
         expect(missing.body.error.code).toBe("NOT_FOUND");
     });
 });
+
+describe("invoice approval and reservation", () => {
+    it("approves in FIFO order, reserves stock, and reports shortages", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct({ onHand: 3 });
+
+        const firstQuote = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 2 },
+        ]);
+        const secondQuote = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 2 },
+        ]);
+
+        const first = await convertQuotation(firstQuote.id);
+        const second = await convertQuotation(secondQuote.id);
+
+        const firstApproval = await approveInvoice(first.body.id);
+
+        expect(firstApproval.status).toBe(200);
+        expect(firstApproval.body.invoice).toMatchObject({
+            id: first.body.id,
+            status: "APPROVED",
+            approvedAt: expect.any(String),
+            reservedQty: 2,
+            hasShortage: false,
+        });
+        expect(firstApproval.body.invoice.items[0]).toMatchObject({
+            reservedQty: 2,
+            remainingDemand: 0,
+        });
+        expect(firstApproval.body.allocation.allocated).toEqual([
+            expect.objectContaining({
+                invoiceId: first.body.id,
+                quantity: 2,
+            }),
+        ]);
+
+        const secondApproval = await approveInvoice(second.body.id);
+
+        expect(secondApproval.status).toBe(200);
+        expect(secondApproval.body.invoice).toMatchObject({
+            status: "APPROVED",
+            reservedQty: 1,
+            hasShortage: true,
+        });
+        expect(secondApproval.body.invoice.items[0]).toMatchObject({
+            reservedQty: 1,
+            remainingDemand: 1,
+            hasShortage: true,
+        });
+        expect(secondApproval.body.allocation.remainingShortages).toEqual([
+            expect.objectContaining({
+                invoiceId: second.body.id,
+                quantity: 1,
+            }),
+        ]);
+
+        const storedProduct = await prisma.product.findUnique({
+            where: { id: product.id },
+        });
+
+        expect(storedProduct).toMatchObject({
+            onHand: 3,
+            reserved: 3,
+        });
+
+        const reserveMovements = await prisma.inventoryMovement.findMany({
+            where: { type: "RESERVE" },
+            orderBy: { id: "asc" },
+        });
+
+        expect(reserveMovements).toHaveLength(2);
+        expect(reserveMovements[0]).toMatchObject({
+            productId: product.id,
+            quantity: 2,
+            referenceType: "INVOICE",
+            referenceId: first.body.id,
+        });
+        expect(reserveMovements[1]).toMatchObject({
+            productId: product.id,
+            quantity: 1,
+            referenceType: "INVOICE",
+            referenceId: second.body.id,
+        });
+
+        const reservationEvents = await prisma.activity.findMany({
+            where: { type: "INVENTORY_RESERVATION" },
+        });
+
+        expect(reservationEvents).toHaveLength(2);
+    });
+
+    it("clears a shortage when new stock is received", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct({ onHand: 2 });
+        const quotation = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 5 },
+        ]);
+        const invoice = await convertQuotation(quotation.id);
+
+        await approveInvoice(invoice.body.id).expect(200);
+
+        const short = await agent.get(`/api/invoices/${invoice.body.id}`);
+        expect(short.body).toMatchObject({
+            status: "APPROVED",
+            reservedQty: 2,
+            hasShortage: true,
+        });
+
+        const receipt = await agent
+            .post("/api/inventory/stock-in")
+            .send({ productId: product.id, quantity: 3 });
+
+        expect(receipt.status).toBe(201);
+        expect(receipt.body.allocation.allocated).toEqual([
+            expect.objectContaining({
+                invoiceId: invoice.body.id,
+                quantity: 3,
+            }),
+        ]);
+
+        const cleared = await agent.get(`/api/invoices/${invoice.body.id}`);
+
+        expect(cleared.body).toMatchObject({
+            reservedQty: 5,
+            hasShortage: false,
+        });
+        expect(cleared.body.items[0]).toMatchObject({
+            reservedQty: 5,
+            remainingDemand: 0,
+            hasShortage: false,
+        });
+
+        const storedProduct = await prisma.product.findUnique({
+            where: { id: product.id },
+        });
+        expect(storedProduct).toMatchObject({ onHand: 5, reserved: 5 });
+    });
+
+    it("rejects approval from non-pending states and invalid ids", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+        const invoice = await convertQuotation(quotation.id);
+
+        await approveInvoice(invoice.body.id).expect(200);
+
+        const repeated = await approveInvoice(invoice.body.id);
+        expect(repeated.status).toBe(409);
+        expect(repeated.body.error.code).toBe("INVALID_STATE");
+
+        const missing = await approveInvoice(999999);
+        expect(missing.status).toBe(404);
+
+        const malformed = await approveInvoice("abc");
+        expect(malformed.status).toBe(400);
+        expect(malformed.body.error.code).toBe("VALIDATION_ERROR");
+    });
+});
+
+describe("invoice voiding", () => {
+    it("releases remaining reservations, retains history, and records activity", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct({ onHand: 5 });
+        const quotation = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 5 },
+        ]);
+        const invoice = await convertQuotation(quotation.id);
+
+        await approveInvoice(invoice.body.id).expect(200);
+
+        const itemId = invoice.body.items[0].id;
+
+        // Simulate reconciliation history: two units remain reserved while one
+        // unit each was consumed, returned, and damaged.
+        await prisma.invoiceItem.update({
+            where: { id: itemId },
+            data: {
+                reservedQty: 2,
+                consumedQty: 1,
+                returnedQty: 1,
+                damagedQty: 1,
+            },
+        });
+        await prisma.product.update({
+            where: { id: product.id },
+            data: { reserved: 2 },
+        });
+
+        const response = await voidInvoice(
+            invoice.body.id,
+            "  Customer cancelled  ",
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.body.invoice).toMatchObject({
+            id: invoice.body.id,
+            status: "VOID",
+            voidReason: "Customer cancelled",
+            voidedAt: expect.any(String),
+            reservedQty: 0,
+            consumedQty: 1,
+            returnedQty: 1,
+            damagedQty: 1,
+            hasShortage: false,
+        });
+        expect(response.body.invoice.items[0]).toMatchObject({
+            reservedQty: 0,
+            consumedQty: 1,
+            returnedQty: 1,
+            damagedQty: 1,
+        });
+
+        const storedProduct = await prisma.product.findUnique({
+            where: { id: product.id },
+        });
+        expect(storedProduct).toMatchObject({ onHand: 5, reserved: 0 });
+
+        const returnMovement = await prisma.inventoryMovement.findFirst({
+            where: { type: "RETURN", referenceId: invoice.body.id },
+        });
+        expect(returnMovement).toMatchObject({
+            quantity: 2,
+            referenceType: "INVOICE",
+        });
+
+        const activity = await prisma.activity.findFirst({
+            where: { type: "INVOICE_VOIDED", entityId: invoice.body.id },
+        });
+        expect(activity).not.toBeNull();
+        expect(activity.metadata).toMatchObject({
+            invoiceNumber: invoice.body.number,
+            reason: "Customer cancelled",
+            releasedQuantity: 2,
+            itemCount: 1,
+            total: "900.00",
+        });
+
+        const detail = await agent.get(`/api/invoices/${invoice.body.id}`);
+        expect(detail.body.status).toBe("VOID");
+
+        const repeated = await voidInvoice(invoice.body.id, "Again");
+        expect(repeated.status).toBe(409);
+        expect(repeated.body.error.code).toBe("INVALID_STATE");
+
+        const approveAfterVoid = await approveInvoice(invoice.body.id);
+        expect(approveAfterVoid.status).toBe(409);
+        expect(approveAfterVoid.body.error.code).toBe("INVALID_STATE");
+    });
+
+    it("voids a pending invoice without touching stock", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct({ onHand: 4 });
+        const quotation = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 2 },
+        ]);
+        const invoice = await convertQuotation(quotation.id);
+
+        const response = await voidInvoice(invoice.body.id, "Wrong customer");
+
+        expect(response.status).toBe(200);
+        expect(response.body.invoice).toMatchObject({
+            status: "VOID",
+            reservedQty: 0,
+            voidReason: "Wrong customer",
+        });
+        expect(response.body.allocation.allocated).toEqual([]);
+
+        const storedProduct = await prisma.product.findUnique({
+            where: { id: product.id },
+        });
+        expect(storedProduct).toMatchObject({ onHand: 4, reserved: 0 });
+
+        expect(
+            await prisma.inventoryMovement.count({ where: { type: "RETURN" } }),
+        ).toBe(0);
+        expect(
+            await prisma.activity.count({ where: { type: "INVOICE_VOIDED" } }),
+        ).toBe(1);
+    });
+
+    it("requires a reason and leaves the invoice unchanged when rejected", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+        const invoice = await convertQuotation(quotation.id);
+
+        for (const reason of [undefined, "", "   "]) {
+            const response = await voidInvoice(invoice.body.id, reason);
+            expect(response.status).toBe(400);
+            expect(response.body.error.code).toBe("VALIDATION_ERROR");
+        }
+
+        const detail = await agent.get(`/api/invoices/${invoice.body.id}`);
+        expect(detail.body).toMatchObject({
+            status: "PENDING",
+            voidedAt: null,
+            voidReason: null,
+        });
+    });
+
+    it("blocks void while a linked installation is active", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct({ onHand: 5 });
+        const quotation = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 3 },
+        ]);
+        const invoice = await convertQuotation(quotation.id);
+
+        await approveInvoice(invoice.body.id).expect(200);
+
+        const installation = await createInstallationFixture(invoice.body, {
+            status: "PENDING",
+        });
+
+        for (const status of ["PENDING", "SCHEDULED", "IN_PROGRESS"]) {
+            await prisma.installation.update({
+                where: { id: installation.id },
+                data: { status },
+            });
+
+            const blocked = await voidInvoice(invoice.body.id, "Cancelled");
+
+            expect(blocked.status).toBe(409);
+            expect(blocked.body.error.code).toBe("INVALID_STATE");
+            expect(blocked.body.error.message).toContain(status);
+        }
+
+        const unchanged = await agent.get(`/api/invoices/${invoice.body.id}`);
+        expect(unchanged.body).toMatchObject({
+            status: "APPROVED",
+            reservedQty: 3,
+        });
+
+        await prisma.installation.update({
+            where: { id: installation.id },
+            data: { status: "COMPLETED" },
+        });
+
+        const voided = await voidInvoice(invoice.body.id, "Cancelled");
+        expect(voided.status).toBe(200);
+        expect(voided.body.invoice.status).toBe("VOID");
+    });
+
+    it("blocks void while released stock is unreconciled", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct({ onHand: 5 });
+        const quotation = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 3 },
+        ]);
+        const invoice = await convertQuotation(quotation.id);
+
+        await approveInvoice(invoice.body.id).expect(200);
+
+        const installation = await createInstallationFixture(invoice.body, {
+            status: "COMPLETED",
+            releasedQty: 2,
+        });
+
+        const blocked = await voidInvoice(invoice.body.id, "Cancelled");
+
+        expect(blocked.status).toBe(409);
+        expect(blocked.body.error.code).toBe("INVALID_STATE");
+        expect(blocked.body.error.details).toEqual([
+            {
+                field: "releasedQty",
+                message: expect.stringContaining("unreconciled"),
+            },
+        ]);
+
+        await prisma.installationItem.update({
+            where: { id: installation.items[0].id },
+            data: { consumedQty: 2 },
+        });
+
+        const voided = await voidInvoice(invoice.body.id, "Cancelled");
+        expect(voided.status).toBe(200);
+        expect(voided.body.invoice.status).toBe("VOID");
+    });
+
+    it("reallocates released stock to other outstanding invoices", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct({ onHand: 4 });
+
+        const firstQuote = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 3 },
+        ]);
+        const secondQuote = await createApprovedQuotation(customer.id, [
+            { productId: product.id, quantity: 3 },
+        ]);
+
+        const first = await convertQuotation(firstQuote.id);
+        const second = await convertQuotation(secondQuote.id);
+
+        await approveInvoice(first.body.id).expect(200);
+        await approveInvoice(second.body.id).expect(200);
+
+        const beforeVoid = await agent.get(`/api/invoices/${second.body.id}`);
+        expect(beforeVoid.body).toMatchObject({
+            reservedQty: 1,
+            hasShortage: true,
+        });
+
+        const voided = await voidInvoice(first.body.id, "Duplicate order");
+
+        expect(voided.status).toBe(200);
+        expect(voided.body.allocation.allocated).toEqual([
+            expect.objectContaining({
+                invoiceId: second.body.id,
+                quantity: 2,
+            }),
+        ]);
+
+        const afterVoid = await agent.get(`/api/invoices/${second.body.id}`);
+        expect(afterVoid.body).toMatchObject({
+            reservedQty: 3,
+            hasShortage: false,
+        });
+
+        const storedProduct = await prisma.product.findUnique({
+            where: { id: product.id },
+        });
+        expect(storedProduct).toMatchObject({ onHand: 4, reserved: 3 });
+    });
+
+    it("returns 404 for unknown invoices and 400 for malformed ids", async () => {
+        const missing = await voidInvoice(999999, "Missing");
+        expect(missing.status).toBe(404);
+        expect(missing.body.error.code).toBe("NOT_FOUND");
+
+        const malformed = await voidInvoice("abc", "Bad id");
+        expect(malformed.status).toBe(400);
+        expect(malformed.body.error.code).toBe("VALIDATION_ERROR");
+    });
+});
+
