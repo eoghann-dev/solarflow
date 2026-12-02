@@ -162,6 +162,13 @@ describe("quotation route authentication", () => {
                 .send({ customerId: 1, items: [] }),
             request(app).get("/api/quotations/1"),
             request(app).patch("/api/quotations/1").send({ notes: "Updated" }),
+            request(app)
+                .post("/api/quotations/1/approve")
+                .send({ customerApprovedAt: new Date().toISOString() }),
+            request(app).post("/api/quotations/1/reject"),
+            request(app)
+                .patch("/api/quotations/1/validity")
+                .send({ validUntil: "2030-01-01T00:00:00.000Z" }),
         ]);
 
         for (const response of responses) {
@@ -784,5 +791,398 @@ describe("PATCH /api/quotations/:id", () => {
         });
         expect(items).toHaveLength(1);
         expect(items[0].productId).toBe(product.id);
+    });
+});
+
+describe("POST /api/quotations/:id/approve", () => {
+    const customerApprovedAt = "2026-12-01T09:30:00.000Z";
+
+    it("records both approval timestamps and a QUOTATION_APPROVED event", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 2 },
+        ]);
+
+        const before = Date.now();
+        const response = await agent
+            .post(`/api/quotations/${quotation.id}/approve`)
+            .send({ customerApprovedAt });
+        const after = Date.now();
+
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({
+            id: quotation.id,
+            number: quotation.number,
+            status: "APPROVED",
+            customerApprovedAt,
+            total: "360.00",
+        });
+
+        const ownerApprovedAt = new Date(response.body.approvedAt).getTime();
+        expect(ownerApprovedAt).toBeGreaterThanOrEqual(before);
+        expect(ownerApprovedAt).toBeLessThanOrEqual(after);
+
+        const stored = await prisma.quotation.findUniqueOrThrow({
+            where: { id: quotation.id },
+        });
+        expect(stored.status).toBe("APPROVED");
+        expect(stored.customerApprovedAt.toISOString()).toBe(customerApprovedAt);
+        expect(stored.approvedAt.getTime()).toBe(ownerApprovedAt);
+
+        const events = await prisma.activity.findMany({
+            where: { type: "QUOTATION_APPROVED" },
+        });
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+            entityType: "Quotation",
+            entityId: quotation.id,
+            summary: expect.stringContaining(quotation.number),
+            metadata: expect.objectContaining({
+                quotationNumber: quotation.number,
+                customerId: customer.id,
+                customerName: "Ada Solar",
+                itemCount: 1,
+                total: "360.00",
+                customerApprovedAt,
+            }),
+        });
+        expect(events[0].metadata.approvedAt).toBe(
+            response.body.approvedAt,
+        );
+    });
+
+    it("requires a customerApprovedAt timestamp", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+
+        const response = await agent
+            .post(`/api/quotations/${quotation.id}/approve`)
+            .send({});
+
+        expect(response.status).toBe(400);
+        expect(response.body.error).toMatchObject({
+            code: "VALIDATION_ERROR",
+            details: [expect.objectContaining({ field: "customerApprovedAt" })],
+        });
+
+        const stored = await prisma.quotation.findUniqueOrThrow({
+            where: { id: quotation.id },
+        });
+        expect(stored.status).toBe("DRAFT");
+        expect(
+            await prisma.activity.count({
+                where: { type: "QUOTATION_APPROVED" },
+            }),
+        ).toBe(0);
+    });
+
+    it("rejects an invalid customerApprovedAt timestamp", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+
+        const response = await agent
+            .post(`/api/quotations/${quotation.id}/approve`)
+            .send({ customerApprovedAt: "not-a-date" });
+
+        expect(response.status).toBe(400);
+        expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("blocks approval of an expired quotation until validity is extended", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(
+            customer.id,
+            [{ productId: product.id, quantity: 1 }],
+            { validUntil: "2020-01-01T00:00:00.000Z" },
+        );
+
+        const blocked = await agent
+            .post(`/api/quotations/${quotation.id}/approve`)
+            .send({ customerApprovedAt });
+
+        expect(blocked.status).toBe(409);
+        expect(blocked.body.error).toMatchObject({
+            code: "INVALID_STATE",
+            details: [expect.objectContaining({ field: "validUntil" })],
+        });
+
+        let stored = await prisma.quotation.findUniqueOrThrow({
+            where: { id: quotation.id },
+        });
+        expect(stored.status).toBe("DRAFT");
+        expect(stored.approvedAt).toBeNull();
+        expect(stored.customerApprovedAt).toBeNull();
+
+        const extended = await agent
+            .patch(`/api/quotations/${quotation.id}/validity`)
+            .send({ validUntil: "2030-01-01T00:00:00.000Z" });
+
+        expect(extended.status).toBe(200);
+        expect(extended.body.validUntil).toBe("2030-01-01T00:00:00.000Z");
+
+        const approved = await agent
+            .post(`/api/quotations/${quotation.id}/approve`)
+            .send({ customerApprovedAt });
+
+        expect(approved.status).toBe(200);
+        expect(approved.body.status).toBe("APPROVED");
+
+        stored = await prisma.quotation.findUniqueOrThrow({
+            where: { id: quotation.id },
+        });
+        expect(stored.status).toBe("APPROVED");
+    });
+
+    it.each(["REJECTED", "CONVERTED", "APPROVED"])(
+        "rejects approval from %s",
+        async (status) => {
+            const customer = await createCustomer();
+            const product = await createProduct();
+            const quotation = await createQuotation(customer.id, [
+                { productId: product.id, quantity: 1 },
+            ]);
+
+            await prisma.quotation.update({
+                where: { id: quotation.id },
+                data: { status },
+            });
+
+            const response = await agent
+                .post(`/api/quotations/${quotation.id}/approve`)
+                .send({ customerApprovedAt });
+
+            expect(response.status).toBe(409);
+            expect(response.body.error.code).toBe("INVALID_STATE");
+        },
+    );
+
+    it("returns 404 for an unknown quotation and 400 for an invalid id", async () => {
+        const missing = await agent
+            .post("/api/quotations/999999/approve")
+            .send({ customerApprovedAt });
+        expect(missing.status).toBe(404);
+        expect(missing.body.error.code).toBe("NOT_FOUND");
+
+        const invalid = await agent
+            .post("/api/quotations/not-a-number/approve")
+            .send({ customerApprovedAt });
+        expect(invalid.status).toBe(400);
+        expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+    });
+});
+
+describe("POST /api/quotations/:id/reject", () => {
+    it("rejects a draft quotation and makes rejection terminal", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+
+        const response = await agent.post(
+            `/api/quotations/${quotation.id}/reject`,
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({
+            id: quotation.id,
+            status: "REJECTED",
+        });
+
+        const stored = await prisma.quotation.findUniqueOrThrow({
+            where: { id: quotation.id },
+        });
+        expect(stored.status).toBe("REJECTED");
+
+        const approve = await agent
+            .post(`/api/quotations/${quotation.id}/approve`)
+            .send({ customerApprovedAt: new Date().toISOString() });
+        expect(approve.status).toBe(409);
+        expect(approve.body.error.code).toBe("INVALID_STATE");
+
+        const renew = await agent
+            .patch(`/api/quotations/${quotation.id}/validity`)
+            .send({ validUntil: "2030-01-01T00:00:00.000Z" });
+        expect(renew.status).toBe(409);
+
+        const again = await agent.post(
+            `/api/quotations/${quotation.id}/reject`,
+        );
+        expect(again.status).toBe(409);
+    });
+
+    it("can reject an approved quotation", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+
+        await agent
+            .post(`/api/quotations/${quotation.id}/approve`)
+            .send({ customerApprovedAt: "2026-12-01T09:30:00.000Z" })
+            .expect(200);
+
+        const response = await agent.post(
+            `/api/quotations/${quotation.id}/reject`,
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.body.status).toBe("REJECTED");
+    });
+
+    it("rejects a converted quotation with 409", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+
+        await prisma.quotation.update({
+            where: { id: quotation.id },
+            data: { status: "CONVERTED" },
+        });
+
+        const response = await agent.post(
+            `/api/quotations/${quotation.id}/reject`,
+        );
+
+        expect(response.status).toBe(409);
+        expect(response.body.error.code).toBe("INVALID_STATE");
+    });
+
+    it("returns 404 for an unknown quotation and 400 for an invalid id", async () => {
+        const missing = await agent.post(
+            "/api/quotations/999999/reject",
+        );
+        expect(missing.status).toBe(404);
+        expect(missing.body.error.code).toBe("NOT_FOUND");
+
+        const invalid = await agent.post(
+            "/api/quotations/not-a-number/reject",
+        );
+        expect(invalid.status).toBe(400);
+        expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+    });
+});
+
+describe("PATCH /api/quotations/:id/validity", () => {
+    it("extends validity for a draft quotation without changing snapshots", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 2 },
+        ]);
+
+        const response = await agent
+            .patch(`/api/quotations/${quotation.id}/validity`)
+            .send({ validUntil: "2031-06-30T00:00:00.000Z" });
+
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({
+            id: quotation.id,
+            status: "DRAFT",
+            validUntil: "2031-06-30T00:00:00.000Z",
+            total: quotation.total,
+        });
+        expect(response.body.items).toEqual(quotation.items);
+        expect(response.body.notes).toBe(quotation.notes);
+    });
+
+    it("extends validity for an approved quotation", async () => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+
+        await agent
+            .post(`/api/quotations/${quotation.id}/approve`)
+            .send({ customerApprovedAt: "2026-12-01T09:30:00.000Z" })
+            .expect(200);
+
+        const response = await agent
+            .patch(`/api/quotations/${quotation.id}/validity`)
+            .send({ validUntil: "2032-12-31T00:00:00.000Z" });
+
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({
+            status: "APPROVED",
+            validUntil: "2032-12-31T00:00:00.000Z",
+        });
+    });
+
+    it.each(["REJECTED", "CONVERTED"])(
+        "rejects validity changes for a %s quotation",
+        async (status) => {
+            const customer = await createCustomer();
+            const product = await createProduct();
+            const quotation = await createQuotation(customer.id, [
+                { productId: product.id, quantity: 1 },
+            ]);
+
+            await prisma.quotation.update({
+                where: { id: quotation.id },
+                data: { status },
+            });
+
+            const response = await agent
+                .patch(`/api/quotations/${quotation.id}/validity`)
+                .send({ validUntil: "2030-01-01T00:00:00.000Z" });
+
+            expect(response.status).toBe(409);
+            expect(response.body.error.code).toBe("INVALID_STATE");
+        },
+    );
+
+    it.each([
+        ["missing validUntil", {}],
+        ["empty validUntil", { validUntil: "" }],
+        ["invalid validUntil", { validUntil: "not-a-date" }],
+    ])("rejects %s", async (_label, payload) => {
+        const customer = await createCustomer();
+        const product = await createProduct();
+        const quotation = await createQuotation(customer.id, [
+            { productId: product.id, quantity: 1 },
+        ]);
+
+        const response = await agent
+            .patch(`/api/quotations/${quotation.id}/validity`)
+            .send(payload);
+
+        expect(response.status).toBe(400);
+        expect(response.body.error).toMatchObject({
+            code: "VALIDATION_ERROR",
+            details: [expect.objectContaining({ field: "validUntil" })],
+        });
+
+        const stored = await prisma.quotation.findUniqueOrThrow({
+            where: { id: quotation.id },
+        });
+        expect(stored.validUntil.toISOString()).toBe(
+            quotation.validUntil,
+        );
+    });
+
+    it("returns 404 for an unknown quotation and 400 for an invalid id", async () => {
+        const missing = await agent
+            .patch("/api/quotations/999999/validity")
+            .send({ validUntil: "2030-01-01T00:00:00.000Z" });
+        expect(missing.status).toBe(404);
+        expect(missing.body.error.code).toBe("NOT_FOUND");
+
+        const invalid = await agent
+            .patch("/api/quotations/not-a-number/validity")
+            .send({ validUntil: "2030-01-01T00:00:00.000Z" });
+        expect(invalid.status).toBe(400);
+        expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
     });
 });

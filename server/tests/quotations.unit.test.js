@@ -5,11 +5,14 @@ import {
     computeQuotationTotal,
     formatQuotationNumber,
     getQuotationYear,
+    isQuotationExpired,
     nextQuotationNumber,
     normalizeQuotationId,
     serializeQuotation,
+    validateApprovalInput,
     validateCreateQuotationInput,
     validateUpdateQuotationInput,
+    validateValidityInput,
 } from "../src/modules/quotations/quotations.service.js";
 
 function captureError(callback) {
@@ -334,4 +337,97 @@ describe("quotation id normalization", () => {
             });
         },
     );
+});
+
+describe("quotation approval and validity validation", () => {
+    it("normalizes the customer approval timestamp", () => {
+        expect(
+            validateApprovalInput({
+                customerApprovedAt: "2026-12-01T09:30:00.000Z",
+            }),
+        ).toEqual({
+            customerApprovedAt: new Date("2026-12-01T09:30:00.000Z"),
+        });
+    });
+
+    it.each([undefined, null, "", "not-a-date", 12345])(
+        "rejects an invalid customerApprovedAt of %s",
+        (value) => {
+            const error = captureError(() =>
+                validateApprovalInput({ customerApprovedAt: value }),
+            );
+
+            expect(error).toMatchObject({
+                status: 400,
+                code: "VALIDATION_ERROR",
+            });
+            expect(error.details).toEqual([
+                expect.objectContaining({ field: "customerApprovedAt" }),
+            ]);
+        },
+    );
+
+    it("rejects a non-object approval payload", () => {
+        const error = captureError(() => validateApprovalInput(null));
+
+        expect(error).toMatchObject({
+            status: 400,
+            code: "VALIDATION_ERROR",
+        });
+    });
+
+    it("normalizes a validity extension date", () => {
+        expect(
+            validateValidityInput({ validUntil: "2030-01-31T00:00:00.000Z" }),
+        ).toEqual({
+            validUntil: new Date("2030-01-31T00:00:00.000Z"),
+        });
+    });
+
+    it.each([undefined, null, "", "not-a-date"])(
+        "rejects an invalid validUntil of %s",
+        (value) => {
+            const error = captureError(() =>
+                validateValidityInput({ validUntil: value }),
+            );
+
+            expect(error).toMatchObject({
+                status: 400,
+                code: "VALIDATION_ERROR",
+            });
+            expect(error.details).toEqual([
+                expect.objectContaining({ field: "validUntil" }),
+            ]);
+        },
+    );
+});
+
+describe("quotation expiry", () => {
+    const now = new Date("2026-12-02T00:00:00.000Z");
+
+    it("treats a quotation without validUntil as unexpired", () => {
+        expect(isQuotationExpired({ validUntil: null }, now)).toBe(false);
+    });
+
+    it("treats a past validUntil as expired", () => {
+        expect(
+            isQuotationExpired(
+                { validUntil: "2026-12-01T23:59:59.000Z" },
+                now,
+            ),
+        ).toBe(true);
+    });
+
+    it("treats a future validUntil as unexpired", () => {
+        expect(
+            isQuotationExpired(
+                { validUntil: "2026-12-02T00:00:01.000Z" },
+                now,
+            ),
+        ).toBe(false);
+    });
+
+    it("treats the exact expiry instant as unexpired", () => {
+        expect(isQuotationExpired({ validUntil: now }, now)).toBe(false);
+    });
 });

@@ -166,6 +166,14 @@ function normalizeOptionalDate(value, field) {
     return date;
 }
 
+function normalizeRequiredDate(value, field) {
+    if (value === undefined || value === null || value === "") {
+        throw validationError(`${field} is required`, field);
+    }
+
+    return normalizeOptionalDate(value, field);
+}
+
 function normalizeQuotationItems(items) {
     if (!Array.isArray(items) || items.length === 0) {
         throw validationError("items must be a non-empty array", "items");
@@ -259,6 +267,45 @@ export function validateUpdateQuotationInput(input) {
     }
 
     return data;
+}
+
+export function validateApprovalInput(input) {
+    assertObject(input, "Approval payload");
+
+    return {
+        customerApprovedAt: normalizeRequiredDate(
+            input.customerApprovedAt,
+            "customerApprovedAt",
+        ),
+    };
+}
+
+export function validateValidityInput(input) {
+    assertObject(input, "Validity payload");
+
+    return {
+        validUntil: normalizeRequiredDate(input.validUntil, "validUntil"),
+    };
+}
+
+/**
+ * A quotation with no `validUntil` never expires. Expiry is evaluated against
+ * the current instant so approval and conversion both reject stale documents.
+ */
+export function isQuotationExpired(quotation, now = new Date()) {
+    if (!quotation?.validUntil) return false;
+
+    return new Date(quotation.validUntil).getTime() < now.getTime();
+}
+
+const APPROVABLE_STATUSES = Object.freeze(["DRAFT"]);
+const REJECTABLE_STATUSES = Object.freeze(["DRAFT", "APPROVED"]);
+const RENEWABLE_STATUSES = Object.freeze(["DRAFT", "APPROVED"]);
+
+function assertTransition(status, allowedStatuses, message) {
+    if (!allowedStatuses.includes(status)) {
+        throw invalidStateError(message);
+    }
 }
 
 /**
@@ -618,3 +665,172 @@ export async function updateQuotation(id, input) {
         return serializeQuotation(quotation);
     });
 }
+
+/**
+ * Record the owner-confirmed customer approval. Both timestamps are captured
+ * in one transition: `customerApprovedAt` comes from the request and
+ * `approvedAt` is the moment the owner confirms. Expired quotations cannot be
+ * approved until their validity is extended.
+ */
+export async function approveQuotation(id, input) {
+    const quotationId = normalizeQuotationId(id);
+    const data = validateApprovalInput(input);
+    const approvedAt = new Date();
+
+    return prisma.$transaction(async (tx) => {
+        const existing = await tx.quotation.findUnique({
+            where: { id: quotationId },
+            include: quotationInclude,
+        });
+
+        if (!existing) {
+            throw notFoundError();
+        }
+
+        assertTransition(
+            existing.status,
+            APPROVABLE_STATUSES,
+            "Only draft quotations can be approved",
+        );
+
+        if (isQuotationExpired(existing, approvedAt)) {
+            throw invalidStateError(
+                "Quotation has expired; extend its validity before approval",
+                "validUntil",
+            );
+        }
+
+        const updated = await tx.quotation.updateMany({
+            where: { id: quotationId, status: "DRAFT" },
+            data: {
+                status: "APPROVED",
+                customerApprovedAt: data.customerApprovedAt,
+                approvedAt,
+            },
+        });
+
+        if (updated.count === 0) {
+            throw invalidStateError(
+                "Only draft quotations can be approved",
+            );
+        }
+
+        const quotation = await tx.quotation.findUniqueOrThrow({
+            where: { id: quotationId },
+            include: quotationInclude,
+        });
+
+        await activityService.record(tx, {
+            type: "QUOTATION_APPROVED",
+            entityType: "Quotation",
+            entityId: quotation.id,
+            summary: `Quotation ${quotation.number} approved for ${quotation.customer.name}`,
+            metadata: {
+                quotationNumber: quotation.number,
+                customerId: quotation.customerId,
+                customerName: quotation.customer.name,
+                itemCount: quotation.items.length,
+                total: computeQuotationTotal(quotation.items),
+                customerApprovedAt: data.customerApprovedAt.toISOString(),
+                approvedAt: approvedAt.toISOString(),
+            },
+        });
+
+        return serializeQuotation(quotation);
+    });
+}
+
+/**
+ * Rejection is terminal. Draft and approved quotations can be rejected; a
+ * converted or already-rejected document cannot change status again.
+ */
+export async function rejectQuotation(id) {
+    const quotationId = normalizeQuotationId(id);
+
+    return prisma.$transaction(async (tx) => {
+        const existing = await tx.quotation.findUnique({
+            where: { id: quotationId },
+            select: { id: true, status: true },
+        });
+
+        if (!existing) {
+            throw notFoundError();
+        }
+
+        assertTransition(
+            existing.status,
+            REJECTABLE_STATUSES,
+            "Only draft or approved quotations can be rejected",
+        );
+
+        const updated = await tx.quotation.updateMany({
+            where: {
+                id: quotationId,
+                status: { in: [...REJECTABLE_STATUSES] },
+            },
+            data: { status: "REJECTED" },
+        });
+
+        if (updated.count === 0) {
+            throw invalidStateError(
+                "Only draft or approved quotations can be rejected",
+            );
+        }
+
+        const quotation = await tx.quotation.findUniqueOrThrow({
+            where: { id: quotationId },
+            include: quotationInclude,
+        });
+
+        return serializeQuotation(quotation);
+    });
+}
+
+/**
+ * Extend (renew) validity for a draft or approved quotation. The new date may
+ * be past or future; approval and conversion still enforce expiry at the time
+ * they run. Rejected and converted quotations are terminal.
+ */
+export async function updateQuotationValidity(id, input) {
+    const quotationId = normalizeQuotationId(id);
+    const data = validateValidityInput(input);
+
+    return prisma.$transaction(async (tx) => {
+        const existing = await tx.quotation.findUnique({
+            where: { id: quotationId },
+            select: { id: true, status: true },
+        });
+
+        if (!existing) {
+            throw notFoundError();
+        }
+
+        assertTransition(
+            existing.status,
+            RENEWABLE_STATUSES,
+            "Validity can only be extended for draft or approved quotations",
+        );
+
+        const updated = await tx.quotation.updateMany({
+            where: {
+                id: quotationId,
+                status: { in: [...RENEWABLE_STATUSES] },
+            },
+            data: { validUntil: data.validUntil },
+        });
+
+        if (updated.count === 0) {
+            throw invalidStateError(
+                "Validity can only be extended for draft or approved quotations",
+            );
+        }
+
+        const quotation = await tx.quotation.findUniqueOrThrow({
+            where: { id: quotationId },
+            include: quotationInclude,
+        });
+
+        return serializeQuotation(quotation);
+    });
+}
+

@@ -3,10 +3,13 @@ import { Router } from "express";
 import { asyncHandler } from "../../middlewares/asyncHandler.js";
 import { requireAuth } from "../auth/auth.controller.js";
 import {
+    approveQuotation,
     createQuotation,
     getQuotation,
     listQuotations,
+    rejectQuotation,
     updateQuotation,
+    updateQuotationValidity,
 } from "./quotations.controller.js";
 
 const router = Router();
@@ -17,5 +20,8 @@ router.get("/", asyncHandler(listQuotations));
 router.post("/", asyncHandler(createQuotation));
 router.get("/:id", asyncHandler(getQuotation));
 router.patch("/:id", asyncHandler(updateQuotation));
+router.post("/:id/approve", asyncHandler(approveQuotation));
+router.post("/:id/reject", asyncHandler(rejectQuotation));
+router.patch("/:id/validity", asyncHandler(updateQuotationValidity));
 
 export default router;

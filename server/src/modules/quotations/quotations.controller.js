@@ -22,3 +22,24 @@ export async function updateQuotation(req, res) {
     );
     return res.status(200).json(quotation);
 }
+
+export async function approveQuotation(req, res) {
+    const quotation = await quotationService.approveQuotation(
+        req.params.id,
+        req.body,
+    );
+    return res.status(200).json(quotation);
+}
+
+export async function rejectQuotation(req, res) {
+    const quotation = await quotationService.rejectQuotation(req.params.id);
+    return res.status(200).json(quotation);
+}
+
+export async function updateQuotationValidity(req, res) {
+    const quotation = await quotationService.updateQuotationValidity(
+        req.params.id,
+        req.body,
+    );
+    return res.status(200).json(quotation);
+}

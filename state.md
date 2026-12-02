@@ -24,7 +24,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M3 — Customers** — complete (T15–T17 complete).
 
-**M4 — Quotations** — in progress (T18 complete; T19–T22 pending).
+**M4 — Quotations** — in progress (T18–T19 complete; T20–T22 pending).
 
 ## Current development status
 
@@ -48,7 +48,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T16` is complete: the customers page is live against `/api/customers` with search, 20-row pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal showing contact information plus quotation/invoice/installation counts and summaries. RTL tests and a headless-Firefox smoke test pass.
 - `T17` is complete: the customer slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Brave run of the live UI. Customer creation, case-insensitive search, editing, detail counts/summaries, reference-safe deletion (`409`), and unreferenced deletion all passed. Evidence is in `docs/verification/T17-customers.md`.
 - The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, and customers are live; the quotation backend is live and its page remains a placeholder until `T21`; the dashboard summary begins with `T37`.
-- Next ticket: `T19` (quotation approval and rejection); M3 is closed and M4 is in progress.
+- Next ticket: `T20` (quotation PDF); M4 is in progress.
 
 ## Status legend
 
@@ -457,6 +457,29 @@ SolarFlow is an admin-only business management system for a solar installation b
 - Approval, rejection, validity extension, conversion, and PDF output remain out of scope for T18 and are delivered by T19/T20.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T19 — Quotation approval and rejection
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `POST /api/quotations/:id/approve`, `POST /api/quotations/:id/reject`, and `PATCH /api/quotations/:id/validity` to the quotation module; all three require a session.
+- Approval accepts a required `customerApprovedAt` timestamp and, in one owner-confirmed transition, sets `status: APPROVED`, records the supplied `customerApprovedAt`, and records `approvedAt` at the moment of approval. It returns the serialized quotation with both timestamps.
+- Approval is allowed only from `DRAFT`; expired quotations (`validUntil < now`) return `409 INVALID_STATE` with a `validUntil` detail and leave the quotation, timestamps, and activity unchanged. Quotations with no `validUntil` never expire.
+- `PATCH /api/quotations/:id/validity` requires a valid `validUntil` and is allowed only for `DRAFT` or `APPROVED`; `REJECTED` and `CONVERTED` return `409 INVALID_STATE`. Extending an expired draft to a future date allows a subsequent approval.
+- Rejection is terminal. It is allowed from `DRAFT` or `APPROVED`; rejected and converted quotations cannot be approved, rejected again, or renewed, and each returns `409 INVALID_STATE`.
+- Approval writes one `QUOTATION_APPROVED` activity event in the same transaction with the quotation number, customer, item count, total, and ISO `customerApprovedAt`/`approvedAt` metadata. Rejection and validity changes add no new activity type because the schema defines none.
+- Status changes use guarded `updateMany` writes (`status` must still be the expected value), so a concurrent second approval or rejection returns `409` instead of double-writing.
+- `server/tests/quotations.unit.test.js` gained tests for approval/validity input validation, non-object payloads, and expiry boundaries (none, past, future, exact instant). `server/tests/quotations.test.js` gained Supertest coverage for approval timestamps and the activity event, missing/invalid `customerApprovedAt`, expiry blocking and recovery via validity extension, invalid approval transitions, terminal rejection from draft and approved states, converted rejection, validity extension for draft/approved, rejected/converted validity rejection, input validation, unknown ids, and authentication on all three new routes.
+- `server`: `npm run lint` passed; `npm test` passed (21 files, 439 tests; 36 new quotation tests). Targeted quotation suites passed (2 files, 107 tests).
+
+**Notes / decisions:**
+- Approval is a single owner-confirmed action (`POST .../approve` with `customerApprovedAt`) rather than a two-step customer/owner flow, matching the API contract and the acceptance requirement to record both timestamps.
+- `customerApprovedAt` is required and must be a valid date; the service does not invent a timestamp when it is missing. `approvedAt` is always server-generated.
+- Rejection is allowed after approval but before conversion; `CONVERTED` is terminal alongside `REJECTED`.
+- The validity endpoint accepts any valid date. Approval and future conversion still enforce the expiry rule at execution time, so an extension into the past cannot bypass the guard.
+- `ASM-01` remains in force: renewal is modeled as extending `validUntil`; no new quotation is created.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -503,7 +526,7 @@ None.
 | ID | Title | Status |
 |---|---|---|
 | T18 | Quotation backend core | `[x]` |
-| T19 | Quotation approval and rejection | `[ ]` |
+| T19 | Quotation approval and rejection | `[x]` |
 | T20 | Quotation PDF | `[ ]` |
 | T21 | Quotation frontend | `[ ]` |
 | T22 | Quotation end-to-end verification | `[ ]` |
@@ -612,7 +635,7 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T18` are complete; M1, M2, and M3 are closed, and M4 is in progress. Start with `T19` (quotation approval and rejection). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T19` are complete; M1, M2, and M3 are closed, and M4 is in progress. Start with `T20` (quotation PDF). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -644,3 +667,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T16`: replaced the customers placeholder with a live list, search, pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal with contact details and related-document summaries. Added a reusable `ConfirmDialog`, customer form helpers, 10 RTL tests, and a 9-check headless-Firefox smoke test against the real API and PostgreSQL. Client lint, all 37 tests, and the production build pass. |
 | 2026-12-02 | Completed `T17`: added a committed customer API E2E workflow test and verified the live UI through headless Brave against real PostgreSQL. Creation, case-insensitive search, editing, detail counts/summaries, reference-safe `409` deletion, unreferenced deletion, and pagination all passed. Server lint and all 332 tests pass; client lint, all 37 tests, and the production build pass. Added `docs/verification/T17-customers.md` and closed M3. |
 | 2026-12-02 | Completed `T18`: added the authenticated quotation backend core with draft creation, listing/filtering/search, detail retrieval, draft-only item replacement, product name/price snapshots, computed totals, transactional `QT-YYYY-0001` yearly numbering, and `QUOTATION_CREATED` activity events. Added 37 unit and 34 disposable-PostgreSQL Supertest tests. Server lint and all 403 tests pass. M4 is in progress. |
+| 2026-12-02 | Completed `T19`: added owner-confirmed quotation approval (both `customerApprovedAt` and `approvedAt`), terminal rejection, and validity extension for draft/approved quotations, with expiry and transition guards plus a `QUOTATION_APPROVED` activity event. Added unit and disposable-PostgreSQL Supertest coverage. Server lint and all 439 tests pass. M4 is in progress; T20 is next. |
