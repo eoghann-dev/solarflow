@@ -1,0 +1,156 @@
+.danger-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 11px 16px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--color-danger);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.danger-button:hover {
+  background: #8a2f23;
+}
+
+.danger-button:disabled {
+  opacity: 0.65;
+}
+
+.danger-text {
+  color: var(--color-danger);
+}
+
+.customers-table {
+  min-width: 920px;
+}
+
+.customer-address {
+  max-width: 260px;
+  white-space: normal;
+}
+
+/* Customer detail */
+
+.customer-detail {
+  display: grid;
+  gap: 22px;
+}
+
+.customer-contact {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid #e6efea;
+  border-radius: 10px;
+  background: #fbfdfb;
+}
+
+.customer-contact .span-2 {
+  grid-column: 1 / -1;
+}
+
+.customer-contact p {
+  margin: 4px 0 0;
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.detail-label {
+  color: #8a9690;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
+
+.document-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.count-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid #e6efea;
+  border-radius: 10px;
+  background: var(--color-surface);
+}
+
+.count-card strong {
+  color: var(--color-heading);
+  font-size: 22px;
+  letter-spacing: -0.5px;
+}
+
+.document-note {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.document-section {
+  display: grid;
+  gap: 10px;
+}
+
+.document-section h3 {
+  margin: 0;
+  color: #223b2f;
+  font-size: 13px;
+}
+
+.document-section .state-panel {
+  padding: 16px;
+}
+
+.document-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.document-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #edf1ee;
+  border-radius: 8px;
+  background: #fbfdfb;
+}
+
+.document-number {
+  color: var(--color-heading);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.document-date {
+  margin-left: auto;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  .customer-contact,
+  .document-counts {
+    grid-template-columns: 1fr;
+  }
+
+  .document-date {
+    margin-left: 0;
+  }
+}

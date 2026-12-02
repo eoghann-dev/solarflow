@@ -22,7 +22,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M2 — Products & Inventory** — complete (T09–T14 complete).
 
-**M3 — Customers** — next (T15–T17 pending).
+**M3 — Customers** — in progress (T15–T16 complete; T17 pending).
 
 ## Current development status
 
@@ -42,8 +42,10 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T12` is complete: `GET /api/inventory/alerts` reports products whose non-zero threshold is at or above availability; `POST /api/inventory/reservations/allocate` exposes the idempotent allocator with an optional product filter; stock-in and positive adjustments now invoke the allocator in the same transaction.
 - `T13` is complete: the inventory page is live against `/api/products` and `/api/inventory`, with search, low-stock filtering, pagination, product create/edit, stock receipts, adjustments with a required reason, per-product movement history, and shared `Modal`/`FormField`/`StatusBadge` components. RTL tests and a headless-Chrome smoke test pass.
 - `T14` is complete: the inventory slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Product creation, receipts, adjustments, low-stock alerts, FIFO allocation, idempotency, movement history, and the `available = onHand - reserved` invariant all passed. Evidence is in `docs/verification/T14-inventory.md`.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth and inventory are live API slices; the dashboard summary begins with `T37`.
-- Next ticket: `T15` (customer CRUD backend); M2 is closed.
+- `T15` is complete: the customer module provides authenticated CRUD, case-insensitive search across name/email/phone, pagination, quotation/invoice/installation counts, related-document summaries on detail, and reference-safe deletion via `409 CONFLICT`, with unit and disposable-database Supertest coverage.
+- `T16` is complete: the customers page is live against `/api/customers` with search, 20-row pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal showing contact information plus quotation/invoice/installation counts and summaries. RTL tests and a headless-Firefox smoke test pass.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, and customers are live; the dashboard summary begins with `T37`.
+- Next ticket: `T17` (customer end-to-end verification); M3 remains in progress.
 
 ## Status legend
 
@@ -366,6 +368,48 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The committed E2E test complements the existing inventory integration tests by asserting the whole workflow and the availability invariant at each step, rather than individual endpoints in isolation.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T15 — Customer CRUD backend
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `server/src/modules/customers/` (`customers.service.js`, `customers.controller.js`, `customers.routes.js`) and mounted it at `/api/customers`; every route requires a session.
+- `GET /api/customers` supports case-insensitive `search` over name, email, and phone, returns `{ items, total }`, includes `quotationCount`/`invoiceCount`/`installationCount`, and paginates with the documented default 20 / maximum 100 via the shared parser.
+- `POST /api/customers`, `GET /api/customers/:id`, `PATCH /api/customers/:id`, and `DELETE /api/customers/:id` implement the documented CRUD surface. Detail responses include newest-first quotation, invoice, and installation summaries in addition to the counts.
+- Validation trims required name/address, treats optional email/phone as nullable, rejects invalid email formats and over-length values, and rejects empty updates. Invalid ids return `400 VALIDATION_ERROR`; unknown customers return `404 NOT_FOUND`.
+- Deletion returns `409 CONFLICT` when the customer is referenced by any quotation, invoice, or installation (database `P2003` mapped to the standard error), and leaves the record intact. Unreferenced customers delete successfully.
+- `server/tests/customers.unit.test.js` covers create/update validation, optional-field normalization, serialization counts, and id parsing. `server/tests/customers.test.js` provisions a disposable PostgreSQL database and covers auth on every route, create/trim/defaults, validation matrix, list counts, search by name/email/phone, pagination and the 100 limit, detail documents, update, missing/invalid ids, and reference-safe deletion for all three document types.
+- `server`: `npm run lint` passed; `npm test` passed (18 files, 329 tests; 45 new customer tests).
+
+**Notes / decisions:**
+- The list response includes `invoiceCount` in addition to the spec's required quotation/installation counts, so the client can show all related-document totals consistently with the detail view.
+- `GET /api/customers/:id` returns related document summaries (id, number, status, key dates) rather than only counts; no document module code was imported or duplicated.
+- Search intentionally covers name, email, and phone; address is not searched. List ordering is `name ASC, id ASC` for stable pagination.
+- `email` is optional but must be a valid address when supplied; `""`/whitespace normalizes to `null`. Name, phone, and address have documented service-level length limits.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T16 — Customer frontend
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `client/src/services/customers.js` for list/get/create/update/delete. All customer HTTP traffic goes through `services/api.js`; no component calls `fetch` directly or hardcodes an API host.
+- Replaced the customer placeholder with a live page: case-insensitive search across name/email/phone, 20-row server pagination, create/edit forms, and a delete confirmation dialog that surfaces the server's `409 CONFLICT` message for referenced customers.
+- Added `client/src/lib/customerForm.js` with shared client-side validation for required name/address, optional valid email, and documented length limits. Optional email/phone fields are sent as `null` when cleared so edits can remove them.
+- Added `client/src/components/customers/CustomerFormModal.jsx` and `CustomerDetailModal.jsx`, plus a reusable `ConfirmDialog`. The detail modal loads `GET /api/customers/:id` and shows contact details, created/updated dates, quotation/invoice/installation counts, and newest-first document summaries.
+- Related document links are intentionally not rendered yet because the quotation, invoice, and installation modules are still placeholders; the detail modal states that links will appear when those modules are delivered.
+- Loading, empty, error-with-retry, and success states are implemented for the list and detail views. All form controls have associated labels, and the table scrolls horizontally instead of overflowing the page.
+- `client`: `npm test` passed (5 files, 37 tests), including 10 new RTL tests covering list counts, search, create validation/success, edit validation/success, clearing optional fields, detail documents, error/retry, and referenced/successful deletion.
+- `client`: `npm run lint` passed; `npm run build` passed.
+- Manual browser smoke test used a disposable PostgreSQL database, the real Express API, the Vite `/api` proxy, and headless Firefox 161. All 9 checks passed: seeded login; customer list rendered API data; related counts appeared; search narrowed the list to one matching customer and updated the result total; the detail modal showed contact information and all three document sections with zero counts; and the page had no horizontal overflow at 600 px.
+
+**Notes / decisions:**
+- The customer detail is a modal on `/customers` rather than a new route, matching the documented frontend route table, which lists only `/customers` for customer list/create/edit/related documents.
+- The list includes invoice counts in addition to the specification's quotation/installation counts, consistent with the T15 API response.
+- Related-document summaries are shown as text rather than links until their destination modules exist; this satisfies the ticket rule that links appear only when related modules exist.
+- The browser check created two customers through the live API in a throwaway database, then dropped the database. No development data, server code, schema, migration, or specification file was modified.
+- No new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -403,8 +447,8 @@ None.
 
 | ID | Title | Status |
 |---|---|---|
-| T15 | Customer CRUD backend | `[ ]` |
-| T16 | Customer frontend | `[ ]` |
+| T15 | Customer CRUD backend | `[x]` |
+| T16 | Customer frontend | `[x]` |
 | T17 | Customer end-to-end verification | `[ ]` |
 
 ### M4 — Quotations
@@ -521,12 +565,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T14` are complete; M1 and M2 are closed. Start with `T15` (customer CRUD backend). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T16` are complete; M1 and M2 are closed and M3 is in progress. Start with `T17` (customer end-to-end verification). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth and inventory are live against the API; the other business pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, and customers are live against the API; the other business pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -549,3 +593,5 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T12`: added low-stock alerts and the idempotent manual allocation API, and wired the allocator into stock-in and positive adjustments. Added 16 Supertest and 4 unit tests, updated the allocator test for automatic allocation after stock-in, and confirmed server lint plus all 282 tests pass. |
 | 2026-12-02 | Completed `T13`: replaced the inventory placeholder with the live product list, search/low-stock filters, pagination, create/edit, stock-in and adjustment modals, and per-product movement history. Added shared modal/form/badge components, 7 RTL tests, and a headless-Chrome UI smoke test. Client lint, all 27 tests, and the production build pass. |
 | 2026-12-02 | Completed `T14`: added a committed inventory API E2E workflow test and verified the live UI through headless Chrome against real PostgreSQL. Product creation, receipts, adjustments, low-stock alerts, FIFO allocation, idempotency, movement history, and the availability invariant passed. Server lint and all 284 tests pass; client lint, all 27 tests, and the production build pass. Added `docs/verification/T14-inventory.md` and closed M2. |
+| 2026-12-02 | Completed `T15`: added the customer module with authenticated CRUD, search, pagination, related-document counts and summaries, validation, and reference-safe deletion. Added 45 unit and disposable-PostgreSQL Supertest tests. Server lint and all 329 tests pass. M3 is in progress. |
+| 2026-12-02 | Completed `T16`: replaced the customers placeholder with a live list, search, pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal with contact details and related-document summaries. Added a reusable `ConfirmDialog`, customer form helpers, 10 RTL tests, and a 9-check headless-Firefox smoke test against the real API and PostgreSQL. Client lint, all 37 tests, and the production build pass. |
