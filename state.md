@@ -24,6 +24,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M3 — Customers** — complete (T15–T17 complete).
 
+**M4 — Quotations** — in progress (T18 complete; T19–T22 pending).
+
 ## Current development status
 
 - Planning artifacts are complete and reflect the owner’s decisions of 2026-11-30.
@@ -45,8 +47,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T15` is complete: the customer module provides authenticated CRUD, case-insensitive search across name/email/phone, pagination, quotation/invoice/installation counts, related-document summaries on detail, and reference-safe deletion via `409 CONFLICT`, with unit and disposable-database Supertest coverage.
 - `T16` is complete: the customers page is live against `/api/customers` with search, 20-row pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal showing contact information plus quotation/invoice/installation counts and summaries. RTL tests and a headless-Firefox smoke test pass.
 - `T17` is complete: the customer slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Brave run of the live UI. Customer creation, case-insensitive search, editing, detail counts/summaries, reference-safe deletion (`409`), and unreferenced deletion all passed. Evidence is in `docs/verification/T17-customers.md`.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, and customers are live; the dashboard summary begins with `T37`.
-- Next ticket: `T18` (quotation backend core); M3 is closed.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, and customers are live; the quotation backend is live and its page remains a placeholder until `T21`; the dashboard summary begins with `T37`.
+- Next ticket: `T19` (quotation approval and rejection); M3 is closed and M4 is in progress.
 
 ## Status legend
 
@@ -431,6 +433,30 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The smoke test used a disposable database, API process, and Vite process, all removed afterwards. No development data, schema, migration, or specification file was modified.
 - No new blockers or ambiguities were introduced.
 
+### T18 — Quotation backend core
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `server/src/modules/quotations/` (`quotations.service.js`, `quotations.controller.js`, `quotations.routes.js`) and mounted it at `/api/quotations`; every route requires a session.
+- `POST /api/quotations` creates a `DRAFT` with multiple items, snapshots each product's name and resolved unit price, computes line totals and the document total, and writes a `QUOTATION_CREATED` activity event in the same transaction.
+- `GET /api/quotations` returns `{ items, total }`, supports `customerId`, `status`, and case-insensitive `search` over the quotation number and customer name, and paginates with the documented default 20 / maximum 100 via the shared parser.
+- `GET /api/quotations/:id` returns the quotation with customer context, items, snapshots, and computed total. Unknown ids return `404 NOT_FOUND`; malformed ids return `400 VALIDATION_ERROR`.
+- `PATCH /api/quotations/:id` is draft-only and can update the customer, `validUntil`, `notes`, and/or replace the complete item list. Non-draft quotations return `409 INVALID_STATE`; replacing items re-snapshots the current product name/price.
+- Numbers use the UTC calendar year and the `QT-YYYY-0001` format. Generation runs inside the create transaction, takes a per-year `pg_advisory_xact_lock(1801, year)` so concurrent creates cannot reuse a sequence, and scans existing numbers for that year so the sequence resets on 1 January.
+- Validation rejects missing/invalid customers and products (`404`), empty or duplicate item lists, zero/negative/fractional quantities, negative or over-precision prices, invalid `validUntil` dates, and empty updates. Missing products roll back the whole quotation and activity write.
+- `server/tests/quotations.unit.test.js` covers totals (including decimal precision), item snapshots, yearly number formatting and reset, next-number selection, create/update validation, and id parsing.
+- `server/tests/quotations.test.js` provisions a disposable PostgreSQL database and covers auth on every route, multi-item creation and totals, snapshot stability after product edits, unique sequential numbers, the activity event, transaction rollback, customer/product `404`s, the validation matrix, list ordering/filters/search/pagination, detail retrieval, draft item replacement, re-snapshotting, non-draft rejection, and missing/invalid ids.
+- `server`: `npm run lint` passed; `npm test` passed (21 files, 403 tests; 71 new quotation tests).
+
+**Notes / decisions:**
+- `total` and each item's `unitPrice`/`lineTotal` are serialized as two-decimal strings, consistent with the project's `Decimal(12,2)` money convention; totals are calculated with `Prisma.Decimal` to avoid floating-point drift.
+- An item's `unitPrice` is optional on create/update: an omitted or `null` value snapshots the product's current `unitPrice`, while an explicit value becomes the snapshot. Replacing a draft's item list intentionally takes fresh snapshots; editing only notes/validity/customer leaves existing snapshots untouched.
+- Search covers the quotation number and customer name; address and product names are not searched. List ordering is newest-first (`createdAt DESC`, `id DESC`) for stable pagination.
+- The per-year advisory lock returns PostgreSQL `void`, which Prisma cannot deserialize directly; the query selects a supported integer from a locking subquery instead.
+- Approval, rejection, validity extension, conversion, and PDF output remain out of scope for T18 and are delivered by T19/T20.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -476,7 +502,7 @@ None.
 
 | ID | Title | Status |
 |---|---|---|
-| T18 | Quotation backend core | `[ ]` |
+| T18 | Quotation backend core | `[x]` |
 | T19 | Quotation approval and rejection | `[ ]` |
 | T20 | Quotation PDF | `[ ]` |
 | T21 | Quotation frontend | `[ ]` |
@@ -586,12 +612,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T17` are complete; M1, M2, and M3 are closed. Start with `T18` (quotation backend core). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T18` are complete; M1, M2, and M3 are closed, and M4 is in progress. Start with `T19` (quotation approval and rejection). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, and customers are live against the API; the other business pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, and customers are live against the API; the quotation backend is live but its page remains a placeholder until `T21`, and the other business pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -617,3 +643,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T15`: added the customer module with authenticated CRUD, search, pagination, related-document counts and summaries, validation, and reference-safe deletion. Added 45 unit and disposable-PostgreSQL Supertest tests. Server lint and all 329 tests pass. M3 is in progress. |
 | 2026-12-02 | Completed `T16`: replaced the customers placeholder with a live list, search, pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal with contact details and related-document summaries. Added a reusable `ConfirmDialog`, customer form helpers, 10 RTL tests, and a 9-check headless-Firefox smoke test against the real API and PostgreSQL. Client lint, all 37 tests, and the production build pass. |
 | 2026-12-02 | Completed `T17`: added a committed customer API E2E workflow test and verified the live UI through headless Brave against real PostgreSQL. Creation, case-insensitive search, editing, detail counts/summaries, reference-safe `409` deletion, unreferenced deletion, and pagination all passed. Server lint and all 332 tests pass; client lint, all 37 tests, and the production build pass. Added `docs/verification/T17-customers.md` and closed M3. |
+| 2026-12-02 | Completed `T18`: added the authenticated quotation backend core with draft creation, listing/filtering/search, detail retrieval, draft-only item replacement, product name/price snapshots, computed totals, transactional `QT-YYYY-0001` yearly numbering, and `QUOTATION_CREATED` activity events. Added 37 unit and 34 disposable-PostgreSQL Supertest tests. Server lint and all 403 tests pass. M4 is in progress. |

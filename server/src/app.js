@@ -8,6 +8,7 @@ import authRoutes from "./modules/auth/auth.routes.js";
 import customerRoutes from "./modules/customers/customers.routes.js";
 import inventoryRoutes from "./modules/inventory/inventory.routes.js";
 import productRoutes from "./modules/products/products.routes.js";
+import quotationRoutes from "./modules/quotations/quotations.routes.js";
 import {
     createErrorHandler,
     notFoundHandler,
@@ -59,6 +60,7 @@ export function createApp({ config = getConfig(), store } = {}) {
     app.use("/api/products", productRoutes);
     app.use("/api/customers", customerRoutes);
     app.use("/api/inventory", inventoryRoutes);
+    app.use("/api/quotations", quotationRoutes);
 
     app.use(notFoundHandler);
     app.use(createErrorHandler({ isProduction: config.isProduction }));
