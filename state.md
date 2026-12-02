@@ -22,7 +22,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M2 — Products & Inventory** — complete (T09–T14 complete).
 
-**M3 — Customers** — in progress (T15–T16 complete; T17 pending).
+**M3 — Customers** — complete (T15–T17 complete).
 
 ## Current development status
 
@@ -44,8 +44,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T14` is complete: the inventory slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Product creation, receipts, adjustments, low-stock alerts, FIFO allocation, idempotency, movement history, and the `available = onHand - reserved` invariant all passed. Evidence is in `docs/verification/T14-inventory.md`.
 - `T15` is complete: the customer module provides authenticated CRUD, case-insensitive search across name/email/phone, pagination, quotation/invoice/installation counts, related-document summaries on detail, and reference-safe deletion via `409 CONFLICT`, with unit and disposable-database Supertest coverage.
 - `T16` is complete: the customers page is live against `/api/customers` with search, 20-row pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal showing contact information plus quotation/invoice/installation counts and summaries. RTL tests and a headless-Firefox smoke test pass.
+- `T17` is complete: the customer slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Brave run of the live UI. Customer creation, case-insensitive search, editing, detail counts/summaries, reference-safe deletion (`409`), and unreferenced deletion all passed. Evidence is in `docs/verification/T17-customers.md`.
 - The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, and customers are live; the dashboard summary begins with `T37`.
-- Next ticket: `T17` (customer end-to-end verification); M3 remains in progress.
+- Next ticket: `T18` (quotation backend core); M3 is closed.
 
 ## Status legend
 
@@ -410,6 +411,26 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The browser check created two customers through the live API in a throwaway database, then dropped the database. No development data, server code, schema, migration, or specification file was modified.
 - No new blockers or ambiguities were introduced.
 
+### T17 — Customer end-to-end verification
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `server/tests/customers.e2e.test.js`, which provisions a throwaway PostgreSQL database and drives the customer slice through the real Express app: create with trimmed input, list, case-insensitive search by name/email/phone, unmatched-search empty state, edit (including clearing the optional phone), and detail retrieval with updated contact data.
+- The same E2E test creates quotation, invoice, and installation fixtures directly through Prisma (those modules are not implemented until T18/T23/T28), verifies list counts and newest-first detail summaries, and confirms deletion of the referenced customer returns `409 CONFLICT` without removing the record.
+- Unreferenced customers delete successfully, unknown deletion returns `404 NOT_FOUND`, and the documented pagination default (20) and `limit > 100` rejection are covered.
+- `server`: `npm test` passed (19 files, 332 tests); `npm run lint` passed.
+- `client`: `npm test` passed (5 files, 37 tests); `npm run lint` passed; `npm run build` passed.
+- A headless-Brave smoke test ran the live Vite client through the `/api` proxy against the real Express API and PostgreSQL. All 19 checks passed: unauthenticated redirect; seeded login; customer creation with three zero counts; case-insensitive search and empty state; edit with persisted nullable phone; detail contact information and empty document sections; a quotation fixture reflected as `QT-2026-0001`/`Draft` with a count of 1; referenced deletion showing the `409` message while the record survived; unreferenced deletion with success; no page-level horizontal overflow at 1440px/600px; no runtime or unexpected console errors; and the API still reporting the referenced customer with its quotation count.
+- Full evidence and the acceptance checklist mapping are in `docs/verification/T17-customers.md`.
+- No application code changes were required; no customer defects were found.
+
+**Notes / decisions:**
+- Quotation, invoice, and installation fixtures are created directly through Prisma because their modules are still pending; they are verification fixtures only, and no document endpoints or customer behavior were added.
+- The customer E2E test complements the T15 integration suite by asserting the whole workflow and reference protection end to end rather than individual routes in isolation.
+- The smoke test used a disposable database, API process, and Vite process, all removed afterwards. No development data, schema, migration, or specification file was modified.
+- No new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -449,7 +470,7 @@ None.
 |---|---|---|
 | T15 | Customer CRUD backend | `[x]` |
 | T16 | Customer frontend | `[x]` |
-| T17 | Customer end-to-end verification | `[ ]` |
+| T17 | Customer end-to-end verification | `[x]` |
 
 ### M4 — Quotations
 
@@ -565,7 +586,7 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T16` are complete; M1 and M2 are closed and M3 is in progress. Start with `T17` (customer end-to-end verification). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T17` are complete; M1, M2, and M3 are closed. Start with `T18` (quotation backend core). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -595,3 +616,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T14`: added a committed inventory API E2E workflow test and verified the live UI through headless Chrome against real PostgreSQL. Product creation, receipts, adjustments, low-stock alerts, FIFO allocation, idempotency, movement history, and the availability invariant passed. Server lint and all 284 tests pass; client lint, all 27 tests, and the production build pass. Added `docs/verification/T14-inventory.md` and closed M2. |
 | 2026-12-02 | Completed `T15`: added the customer module with authenticated CRUD, search, pagination, related-document counts and summaries, validation, and reference-safe deletion. Added 45 unit and disposable-PostgreSQL Supertest tests. Server lint and all 329 tests pass. M3 is in progress. |
 | 2026-12-02 | Completed `T16`: replaced the customers placeholder with a live list, search, pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal with contact details and related-document summaries. Added a reusable `ConfirmDialog`, customer form helpers, 10 RTL tests, and a 9-check headless-Firefox smoke test against the real API and PostgreSQL. Client lint, all 37 tests, and the production build pass. |
+| 2026-12-02 | Completed `T17`: added a committed customer API E2E workflow test and verified the live UI through headless Brave against real PostgreSQL. Creation, case-insensitive search, editing, detail counts/summaries, reference-safe `409` deletion, unreferenced deletion, and pagination all passed. Server lint and all 332 tests pass; client lint, all 37 tests, and the production build pass. Added `docs/verification/T17-customers.md` and closed M3. |
