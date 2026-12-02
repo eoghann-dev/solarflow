@@ -5,6 +5,7 @@ import { requireAuth } from "../auth/auth.controller.js";
 import {
     approveInvoice,
     getInvoice,
+    getInvoicePdf,
     listInvoices,
     voidInvoice,
 } from "./invoices.controller.js";
@@ -15,6 +16,7 @@ router.use(requireAuth);
 
 router.get("/", asyncHandler(listInvoices));
 router.get("/:id", asyncHandler(getInvoice));
+router.get("/:id/pdf", asyncHandler(getInvoicePdf));
 router.post("/:id/approve", asyncHandler(approveInvoice));
 router.post("/:id/void", asyncHandler(voidInvoice));
 

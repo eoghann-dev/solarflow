@@ -26,7 +26,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M4 — Quotations** — complete (T18–T22 complete).
 
-**M5 — Invoices** — in progress (T23–T24 complete).
+**M5 — Invoices** — in progress (T23–T25 complete).
 
 ## Current development status
 
@@ -55,7 +55,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T23` is complete: approved quotations convert into immutable `PENDING` invoices with `INV-YYYY-0001` numbers, copied item snapshots, and an `INVOICE_ISSUED` activity event. Authenticated `GET /api/invoices` and `GET /api/invoices/:id` expose items, reservation aggregates, and computed `hasShortage`; no update or delete endpoints exist.
 - The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, and quotations are live; the invoice API (reads, approval, reservation, void) is live but its page remains a placeholder until `T26`; the dashboard summary begins with `T37`.
 - `T24` is complete: `POST /api/invoices/:id/approve` transitions `PENDING → APPROVED`, sets `approvedAt`, and runs FIFO reservation in the same transaction; partial reservations yield `hasShortage`. `POST /api/invoices/:id/void` requires a reason, blocks active installations and unreconciled released stock with `409 INVALID_STATE`, releases only remaining `reservedQty` through `RETURN` movements, re-runs allocation for freed stock, preserves consumed/returned/damaged history, and records `INVOICE_VOIDED`.
-- Next ticket: `T25` (invoice PDF); M5 is in progress.
+- `T25` is complete: `pdfService.renderInvoice` renders PDFKit invoices from stored item snapshots and document metadata, and authenticated `GET /api/invoices/:id/pdf` returns an `application/pdf` attachment named after the `INV-YYYY-0001` number. The PDF shows the invoice number, customer, status and dates, item snapshots, prices, and totals; generation failures are reported as `PDF_ERROR`, and no live product data is queried.
+- Next ticket: `T26` (invoice frontend); M5 is in progress.
 
 ## Status legend
 
@@ -595,6 +596,27 @@ SolarFlow is an admin-only business management system for a solar installation b
 - Approval and void responses return `{ invoice, allocation }` so callers can show what was reserved or reallocated without a second request; reads continue to return the invoice directly.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T25 — Invoice PDF
+
+**Completed:** 2026-12-03
+
+**Verification:**
+- Added `pdfService.renderInvoice(invoice, options?)` using the existing PDFKit helpers. It renders a branded A4 invoice from already-loaded document data: invoice number, status, issue/approved dates, customer name/contact, item descriptions, quantities, unit prices, line amounts, total, and page numbering. Void invoices also show the void date.
+- Added authenticated `GET /api/invoices/:id/pdf`. It loads the invoice through `invoiceService.getInvoice` (including stored `nameSnapshot`/`unitPrice` item rows) and returns `200` with `application/pdf`, `Content-Disposition: attachment; filename="<number>.pdf"`, and a content length.
+- The PDF service never queries products, so product renames and price edits cannot alter an existing invoice PDF. It contains no generation timestamp, so repeated downloads of an unchanged invoice have stable extracted text.
+- Generation failures are wrapped in `HttpError(500, "PDF_ERROR", "Unable to generate invoice PDF")`; invoice lookup/validation failures still return their existing `404 NOT_FOUND` / `400 VALIDATION_ERROR` responses.
+- Refactored the generic PDF helpers (page header, customer/details block, footer, document factory) so quotation and invoice templates share layout code without changing the quotation output.
+- `server/tests/pdf.unit.test.js` gained 3 tests for invoice metadata/customer/snapshot/price/total/status rendering, void-date inclusion, and `PDF_ERROR` mapping.
+- `server/tests/invoices.pdf.test.js` provisions a disposable PostgreSQL database and verifies authentication, `application/pdf` content type, attachment filename, PDF signature, extracted number/customer/snapshot/prices/totals/status, stable text before and after a product rename/price change, absence of the new product name/price, and standard `404`/`400` errors for missing/malformed ids.
+- `server`: `npm run lint` passed; `npm test` passed (27 files, 509 tests, including 7 new invoice PDF tests). The suite ran against a disposable PostgreSQL 16 container on `localhost:5432` that was removed after verification.
+- No client files changed, so the client suite/build were not required for this backend-only ticket.
+
+**Notes / decisions:**
+- Invoice PDFs intentionally show only immutable business fields and item snapshots. Reservation counters (`reservedQty`, `consumedQty`, `hasShortage`) are operational state, not part of the issued customer document, so they are not printed.
+- The PDF status reflects the invoice at render time (`PENDING`, `APPROVED`, or `VOID`). This is the only field that can change after issuance, and product changes cannot affect either the snapshot content or the status.
+- The existing `formatPdfDate` helper is reused for all invoice dates, keeping the UTC date formatting identical to quotations.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -652,7 +674,7 @@ None.
 |---|---|---|
 | T23 | Invoice conversion and read API | `[x]` |
 | T24 | Invoice approval, reservation, and void | `[x]` |
-| T25 | Invoice PDF | `[ ]` |
+| T25 | Invoice PDF | `[x]` |
 | T26 | Invoice frontend | `[ ]` |
 | T27 | Invoice end-to-end verification | `[ ]` |
 
@@ -750,12 +772,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T24` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T25` (invoice PDF). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T25` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T26` (invoice frontend). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, and quotations are live against the API; the invoice API (reads, approval, reservation, void) is live but the invoice, installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion now creates a real `PENDING` invoice; the invoice page remains `T26` scope.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, and quotations are live against the API; the invoice API (reads, approval, reservation, void, PDF) is live but the invoice, installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion now creates a real `PENDING` invoice; the invoice page remains `T26` scope.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -788,3 +810,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T22`: added a committed quotation API E2E workflow test and verified the live UI through headless Chrome against real PostgreSQL. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and activity events all passed. Server lint and all 450 tests pass; client lint, all 53 tests, and the production build pass. Added `docs/verification/T22-quotations.md` and closed M4. |
 | 2026-12-03 | Completed `T23`: added authenticated invoice reads and approved-quotation conversion. Conversion copies customer/item snapshots into one `PENDING` invoice, marks the quotation `CONVERTED`, uses transactional `INV-YYYY-0001` yearly numbering, and writes `INVOICE_ISSUED`. Lists support customer/status/shortage filters and pagination; details expose item reservation counters, aggregates, and computed `hasShortage`; invoices have no update/delete routes. Added 20 unit and 15 disposable-PostgreSQL Supertest tests. Server lint and all 485 tests pass. M5 remains in progress; T24 is next. |
 | 2026-12-03 | Completed `T24`: added authenticated invoice approval and void. Approval sets `approvedAt` and runs FIFO reservation in the same transaction; void requires a reason, blocks active installations and unreconciled released stock, releases only remaining reservations via `RETURN` movements, reallocates freed stock, retains consumption history, and records `INVOICE_VOIDED`. Added 7 unit and 10 disposable-PostgreSQL Supertest tests. Server lint and all 502 tests pass. M5 remains in progress; T25 is next. |
+| 2026-12-03 | Completed `T25`: added PDFKit `pdfService.renderInvoice` and authenticated `GET /api/invoices/:id/pdf`, rendering invoices from stored snapshots with `application/pdf` downloads, status/date details, and `PDF_ERROR` failure handling. Refactored shared PDF helpers so quotation output is unchanged. Added 3 unit and 4 disposable-PostgreSQL invoice PDF tests covering content, status, void dates, snapshot stability, auth, and standard errors. Server lint and all 509 tests pass. M5 remains in progress; T26 is next. |

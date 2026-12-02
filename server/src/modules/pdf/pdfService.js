@@ -76,7 +76,39 @@ function normalizeDocumentData(quotation) {
     };
 }
 
-function drawFooter(doc, number) {
+function normalizeInvoiceData(invoice) {
+    if (!invoice || typeof invoice !== "object" || Array.isArray(invoice)) {
+        throw new TypeError("Invoice document data must be an object");
+    }
+
+    const items = Array.isArray(invoice.items) ? invoice.items : [];
+    const customer = invoice.customer ?? {};
+
+    return {
+        number: String(invoice.number ?? "").trim() || "Unnumbered",
+        status: String(invoice.status ?? "").trim() || "UNKNOWN",
+        createdAt: invoice.createdAt ?? null,
+        approvedAt: invoice.approvedAt ?? null,
+        voidedAt: invoice.voidedAt ?? null,
+        voidReason: invoice.voidReason ?? null,
+        total: invoice.total ?? "0.00",
+        customer: {
+            name: String(customer.name ?? "").trim() || "Customer",
+            email: customer.email ?? null,
+            phone: customer.phone ?? null,
+        },
+        items: items.map((item) => ({
+            name: String(item.nameSnapshot ?? item.name ?? "Item").trim(),
+            quantity: Number(item.quantity ?? 0),
+            unitPrice: item.unitPrice ?? "0.00",
+            lineTotal:
+                item.lineTotal ??
+                formatMoney(Number(item.unitPrice ?? 0) * Number(item.quantity ?? 0)),
+        })),
+    };
+}
+
+function drawFooter(doc, number, { label = "Quotation" } = {}) {
     const range = doc.bufferedPageRange();
 
     for (let index = range.start; index < range.start + range.count; index += 1) {
@@ -89,7 +121,7 @@ function drawFooter(doc, number) {
         doc.font("Helvetica")
             .fontSize(8)
             .fillColor(COLORS.muted)
-            .text(`Quotation ${number}`, PAGE_MARGIN, footerY, {
+            .text(`${label} ${number}`, PAGE_MARGIN, footerY, {
                 width: 250,
                 lineBreak: false,
             });
@@ -107,7 +139,7 @@ function drawFooter(doc, number) {
     }
 }
 
-function drawPageHeader(doc, data) {
+function drawPageHeader(doc, data, { title = "QUOTATION" } = {}) {
     doc.font("Helvetica-Bold")
         .fontSize(20)
         .fillColor(COLORS.accent)
@@ -121,7 +153,7 @@ function drawPageHeader(doc, data) {
     doc.font("Helvetica-Bold")
         .fontSize(18)
         .fillColor(COLORS.ink)
-        .text("QUOTATION", 350, PAGE_MARGIN, {
+        .text(title, 350, PAGE_MARGIN, {
             width: PAGE_RIGHT - 350,
             align: "right",
         });
@@ -143,11 +175,19 @@ function drawPageHeader(doc, data) {
     doc.y = 125;
 }
 
-function drawCustomerAndDetails(doc, data) {
+function drawCustomerAndDetails(
+    doc,
+    data,
+    {
+        customerLabel = "PREPARED FOR",
+        detailsLabel = "QUOTATION DETAILS",
+        details,
+    } = {},
+) {
     doc.font("Helvetica-Bold")
         .fontSize(9)
         .fillColor(COLORS.muted)
-        .text("PREPARED FOR", PAGE_MARGIN, 125);
+        .text(customerLabel, PAGE_MARGIN, 125);
 
     doc.font("Helvetica-Bold")
         .fontSize(12)
@@ -168,12 +208,12 @@ function drawCustomerAndDetails(doc, data) {
     doc.font("Helvetica-Bold")
         .fontSize(9)
         .fillColor(COLORS.muted)
-        .text("QUOTATION DETAILS", 350, 125, {
+        .text(detailsLabel, 350, 125, {
             width: PAGE_RIGHT - 350,
             align: "right",
         });
 
-    const details = [
+    const rows = details ?? [
         ["Status", data.status],
         ["Issued", formatPdfDate(data.createdAt)],
         ["Valid until", formatPdfDate(data.validUntil)],
@@ -181,7 +221,7 @@ function drawCustomerAndDetails(doc, data) {
 
     let detailY = 141;
 
-    for (const [label, value] of details) {
+    for (const [label, value] of rows) {
         doc.font("Helvetica")
             .fontSize(9)
             .fillColor(COLORS.muted)
@@ -322,19 +362,33 @@ function drawNotes(doc, notes) {
         });
 }
 
-function createQuotationDocument(data, options) {
+function createDocument(data, options, { title, subject }) {
     const documentFactory = options.documentFactory ?? (() => new PDFDocument({
         size: "A4",
         margin: PAGE_MARGIN,
         bufferPages: true,
         info: {
-            Title: `Quotation ${data.number}`,
+            Title: `${title} ${data.number}`,
             Author: "SolarFlow",
-            Subject: `Quotation for ${data.customer.name}`,
+            Subject: subject(data),
         },
     }));
 
     return documentFactory(data);
+}
+
+function buildInvoiceDetails(data) {
+    const details = [
+        ["Status", data.status],
+        ["Issued", formatPdfDate(data.createdAt)],
+        ["Approved", formatPdfDate(data.approvedAt)],
+    ];
+
+    if (data.voidedAt) {
+        details.push(["Voided", formatPdfDate(data.voidedAt)]);
+    }
+
+    return details;
 }
 
 function drawQuotation(doc, data) {
@@ -351,6 +405,23 @@ function drawQuotation(doc, data) {
     drawFooter(doc, data.number);
 }
 
+function drawInvoice(doc, data) {
+    drawPageHeader(doc, data, { title: "INVOICE" });
+    drawCustomerAndDetails(doc, data, {
+        customerLabel: "BILL TO",
+        detailsLabel: "INVOICE DETAILS",
+        details: buildInvoiceDetails(data),
+    });
+    drawTableHeader(doc);
+
+    for (const item of data.items) {
+        drawItemRow(doc, item);
+    }
+
+    drawTotals(doc, data);
+    drawFooter(doc, data.number, { label: "Invoice" });
+}
+
 /**
  * Render a quotation PDF from already-loaded document data.
  *
@@ -364,7 +435,10 @@ export function renderQuotation(quotation, options = {}) {
 
         try {
             const data = normalizeDocumentData(quotation);
-            doc = createQuotationDocument(data, options);
+            doc = createDocument(data, options, {
+                title: "Quotation",
+                subject: (document) => `Quotation for ${document.customer.name}`,
+            });
 
             const chunks = [];
 
@@ -386,6 +460,48 @@ export function renderQuotation(quotation, options = {}) {
             500,
             "PDF_ERROR",
             "Unable to generate quotation PDF",
+        );
+    });
+}
+
+/**
+ * Render an invoice PDF from already-loaded document data.
+ *
+ * Callers must pass the stored invoice, including its item snapshots. The
+ * service never queries product records, so a PDF always reflects the document
+ * as it was issued even after product names or prices change.
+ */
+export function renderInvoice(invoice, options = {}) {
+    return new Promise((resolve, reject) => {
+        let doc;
+
+        try {
+            const data = normalizeInvoiceData(invoice);
+            doc = createDocument(data, options, {
+                title: "Invoice",
+                subject: (document) => `Invoice for ${document.customer.name}`,
+            });
+
+            const chunks = [];
+
+            doc.on("data", (chunk) => chunks.push(chunk));
+            doc.on("end", () => resolve(Buffer.concat(chunks)));
+            doc.on("error", reject);
+
+            drawInvoice(doc, data);
+            doc.end();
+        } catch (error) {
+            reject(error);
+        }
+    }).catch((error) => {
+        if (error instanceof HttpError && error.code === "PDF_ERROR") {
+            throw error;
+        }
+
+        throw new HttpError(
+            500,
+            "PDF_ERROR",
+            "Unable to generate invoice PDF",
         );
     });
 }
