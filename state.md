@@ -26,6 +26,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M4 — Quotations** — complete (T18–T22 complete).
 
+**M5 — Invoices** — in progress (T23 complete).
+
 ## Current development status
 
 - Planning artifacts are complete and reflect the owner’s decisions of 2026-11-30.
@@ -50,8 +52,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T20` is complete: `pdfService.renderQuotation` renders PDFKit quotations from stored item snapshots and document metadata, and authenticated `GET /api/quotations/:id/pdf` returns an `application/pdf` attachment; generation failures are reported as `PDF_ERROR`.
 - `T21` is complete: the quotation pages are live against `/api/quotations`, with search/status filters, 20-row pagination, a customer/product builder with quantity and price overrides plus live totals, draft editing, approve/reject actions, validity extension, snapshot-based detail rendering, expired badges, and PDF download. RTL tests and a headless-Chrome smoke test pass.
 - `T22` is complete: the quotation slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and the activity events all passed. Evidence is in `docs/verification/T22-quotations.md`.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, and quotations are live; the dashboard summary begins with `T37`.
-- Next ticket: `T23` (invoice conversion and read API); M5 is in progress.
+- `T23` is complete: approved quotations convert into immutable `PENDING` invoices with `INV-YYYY-0001` numbers, copied item snapshots, and an `INVOICE_ISSUED` activity event. Authenticated `GET /api/invoices` and `GET /api/invoices/:id` expose items, reservation aggregates, and computed `hasShortage`; no update or delete endpoints exist.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, and quotations are live; the invoice read API is live but its page remains a placeholder until `T26`; the dashboard summary begins with `T37`.
+- Next ticket: `T24` (invoice approval, reservation, and void); M5 is in progress.
 
 ## Status legend
 
@@ -547,6 +550,29 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The committed E2E test complements the existing quotation integration and PDF suites by asserting the whole workflow and snapshot/PDF stability across product changes rather than individual routes in isolation.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T23 — Invoice conversion and read API
+
+**Completed:** 2026-12-03
+
+**Verification:**
+- Added `server/src/modules/invoices/` (`invoices.service.js`, `invoices.controller.js`, `invoices.routes.js`) and mounted authenticated reads at `/api/invoices`. `POST /api/quotations/:id/convert` is registered on the quotation router and delegates to the invoice service.
+- Conversion accepts only an `APPROVED`, unconverted, unexpired quotation. It copies the customer and each stored quotation item snapshot (product, name, quantity, price), creates one `PENDING` invoice, marks the quotation `CONVERTED`, and records an `INVOICE_ISSUED` activity event in the same transaction. The status change is a guarded `updateMany`, so a duplicate or concurrent conversion returns `409 INVALID_STATE` and writes no second invoice.
+- Invoice numbers use the UTC calendar year and `INV-YYYY-0001`, take a per-year `pg_advisory_xact_lock(1802, year)` on a separate namespace from quotations, and scan existing numbers for the year so the sequence resets on 1 January.
+- `GET /api/invoices` returns `{ items, total }`, supports `customerId`, `status`, and `shortage` filters, and paginates with the shared default 20 / maximum 100. `GET /api/invoices/:id` returns items with `reservedQty`, `consumedQty`, `returnedQty`, `damagedQty`, `remainingDemand`, and `hasShortage`, plus invoice-level reservation aggregates and the computed total.
+- `hasShortage` is `true` only for `APPROVED` invoices with at least one line whose `quantity - consumedQty - reservedQty > 0`. Pending invoices have not attempted reservation, and void invoices retain history but are no longer outstanding.
+- No `PATCH` or `DELETE` route exists for invoices; both return `404 NOT_FOUND`, preserving invoice immutability.
+- `server/tests/invoices.unit.test.js` covers snapshot copying, totals, remaining-demand and shortage computation across pending/approved/void states, serialization, yearly number formatting and reset, id validation, and shortage-filter validation.
+- `server/tests/invoices.test.js` provisions a disposable PostgreSQL database and covers auth on every invoice endpoint, conversion with item snapshots and the activity event, duplicate/draft/rejected/expired conversion rejection, validity-extension recovery, snapshot stability after product changes, sequential yearly numbers, detail reads and reservation aggregates, shortage computation before/after approval, list ordering and filters, shortage filtering, pagination default/maximum, immutability, and filter/id validation.
+- `server`: `npm run lint` passed; `npm test` passed (26 files, 485 tests; 35 new invoice tests).
+
+**Notes / decisions:**
+- Conversion returns the serialized invoice directly with `201`, consistent with other creation endpoints; the T21 client already accepts either a direct invoice or an `{ invoice }` wrapper.
+- `hasShortage` is status-gated rather than a raw `reservedQty < quantity` comparison, so newly converted pending invoices are not falsely flagged and void invoices do not report outstanding demand.
+- The `shortage` list filter is applied in memory after loading the filtered candidate set because the condition spans multiple counters; the unfiltered path keeps database-level pagination.
+- Invoice listing intentionally supports only the documented `customerId`, `status`, and `shortage` filters; no search parameter was added.
+- The invoice read API is live, but the invoice page remains a placeholder until `T26`. Approval, reservation, and void remain `T24` scope.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -602,7 +628,7 @@ None.
 
 | ID | Title | Status |
 |---|---|---|
-| T23 | Invoice conversion and read API | `[ ]` |
+| T23 | Invoice conversion and read API | `[x]` |
 | T24 | Invoice approval, reservation, and void | `[ ]` |
 | T25 | Invoice PDF | `[ ]` |
 | T26 | Invoice frontend | `[ ]` |
@@ -702,12 +728,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T22` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T23` (invoice conversion and read API). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T23` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T24` (invoice approval, reservation, and void). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, and quotations are live against the API; the invoice, installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion is wired to the documented endpoint but cannot succeed until `T23` adds it.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, and quotations are live against the API; the invoice read API is live but the invoice, installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion now creates a real `PENDING` invoice; the invoice page remains `T26` scope.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -738,3 +764,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T20`: added the PDFKit `pdfService.renderQuotation` and authenticated `GET /api/quotations/:id/pdf`, rendering quotations from stored snapshots with `application/pdf` downloads and `PDF_ERROR` failure handling. Added text-extracted content, snapshot-stability, auth, and error tests using `pdf-parse`. Server lint and all 446 tests pass. M4 is in progress; T21 is next. |
 | 2026-12-02 | Completed `T21`: replaced the quotation placeholders with live list, builder, and detail pages plus a quotation service and form helpers. Added search/status filters, pagination, customer/product selection, quantity and price overrides, live totals, draft editing, approval with `customerApprovedAt`, rejection, validity extension, expired gating, snapshot rendering, PDF download, and loading/empty/error/success states. Added 16 RTL tests and a 10-check headless-Chrome smoke test. Client lint, all 53 tests, and the production build pass. M4 remains in progress; T22 is next. |
 | 2026-12-02 | Completed `T22`: added a committed quotation API E2E workflow test and verified the live UI through headless Chrome against real PostgreSQL. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and activity events all passed. Server lint and all 450 tests pass; client lint, all 53 tests, and the production build pass. Added `docs/verification/T22-quotations.md` and closed M4. |
+| 2026-12-03 | Completed `T23`: added authenticated invoice reads and approved-quotation conversion. Conversion copies customer/item snapshots into one `PENDING` invoice, marks the quotation `CONVERTED`, uses transactional `INV-YYYY-0001` yearly numbering, and writes `INVOICE_ISSUED`. Lists support customer/status/shortage filters and pagination; details expose item reservation counters, aggregates, and computed `hasShortage`; invoices have no update/delete routes. Added 20 unit and 15 disposable-PostgreSQL Supertest tests. Server lint and all 485 tests pass. M5 remains in progress; T24 is next. |

@@ -2,6 +2,7 @@ import { Router } from "express";
 
 import { asyncHandler } from "../../middlewares/asyncHandler.js";
 import { requireAuth } from "../auth/auth.controller.js";
+import { convertQuotation } from "../invoices/invoices.controller.js";
 import {
     approveQuotation,
     createQuotation,
@@ -24,6 +25,7 @@ router.get("/:id/pdf", asyncHandler(getQuotationPdf));
 router.patch("/:id", asyncHandler(updateQuotation));
 router.post("/:id/approve", asyncHandler(approveQuotation));
 router.post("/:id/reject", asyncHandler(rejectQuotation));
+router.post("/:id/convert", asyncHandler(convertQuotation));
 router.patch("/:id/validity", asyncHandler(updateQuotationValidity));
 
 export default router;
