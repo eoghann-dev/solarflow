@@ -1,3 +1,4 @@
+import * as pdfService from "../pdf/pdfService.js";
 import * as quotationService from "./quotations.service.js";
 
 export async function listQuotations(req, res) {
@@ -13,6 +14,20 @@ export async function createQuotation(req, res) {
 export async function getQuotation(req, res) {
     const quotation = await quotationService.getQuotation(req.params.id);
     return res.status(200).json(quotation);
+}
+
+export async function getQuotationPdf(req, res) {
+    const quotation = await quotationService.getQuotation(req.params.id);
+    const pdf = await pdfService.renderQuotation(quotation);
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${quotation.number}.pdf"`,
+    );
+    res.setHeader("Content-Length", pdf.length);
+
+    return res.status(200).send(pdf);
 }
 
 export async function updateQuotation(req, res) {

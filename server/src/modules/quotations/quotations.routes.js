@@ -6,6 +6,7 @@ import {
     approveQuotation,
     createQuotation,
     getQuotation,
+    getQuotationPdf,
     listQuotations,
     rejectQuotation,
     updateQuotation,
@@ -19,6 +20,7 @@ router.use(requireAuth);
 router.get("/", asyncHandler(listQuotations));
 router.post("/", asyncHandler(createQuotation));
 router.get("/:id", asyncHandler(getQuotation));
+router.get("/:id/pdf", asyncHandler(getQuotationPdf));
 router.patch("/:id", asyncHandler(updateQuotation));
 router.post("/:id/approve", asyncHandler(approveQuotation));
 router.post("/:id/reject", asyncHandler(rejectQuotation));

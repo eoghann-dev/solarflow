@@ -24,7 +24,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M3 — Customers** — complete (T15–T17 complete).
 
-**M4 — Quotations** — in progress (T18–T19 complete; T20–T22 pending).
+**M4 — Quotations** — in progress (T18–T20 complete; T21–T22 pending).
 
 ## Current development status
 
@@ -47,8 +47,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T15` is complete: the customer module provides authenticated CRUD, case-insensitive search across name/email/phone, pagination, quotation/invoice/installation counts, related-document summaries on detail, and reference-safe deletion via `409 CONFLICT`, with unit and disposable-database Supertest coverage.
 - `T16` is complete: the customers page is live against `/api/customers` with search, 20-row pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal showing contact information plus quotation/invoice/installation counts and summaries. RTL tests and a headless-Firefox smoke test pass.
 - `T17` is complete: the customer slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Brave run of the live UI. Customer creation, case-insensitive search, editing, detail counts/summaries, reference-safe deletion (`409`), and unreferenced deletion all passed. Evidence is in `docs/verification/T17-customers.md`.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, and customers are live; the quotation backend is live and its page remains a placeholder until `T21`; the dashboard summary begins with `T37`.
-- Next ticket: `T20` (quotation PDF); M4 is in progress.
+- `T20` is complete: `pdfService.renderQuotation` renders PDFKit quotations from stored item snapshots and document metadata, and authenticated `GET /api/quotations/:id/pdf` returns an `application/pdf` attachment; generation failures are reported as `PDF_ERROR`.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, and customers are live; the quotation backend (including PDF output) is live and its page remains a placeholder until `T21`; the dashboard summary begins with `T37`.
+- Next ticket: `T21` (quotation frontend); M4 is in progress.
 
 ## Status legend
 
@@ -480,6 +481,28 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `ASM-01` remains in force: renewal is modeled as extending `validUntil`; no new quotation is created.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T20 — Quotation PDF
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `server/src/modules/pdf/pdfService.js` with `renderQuotation(quotation)` and `formatPdfDate(value)`. The service uses PDFKit to render a branded A4 quotation from already-loaded document data: quotation number, status, issue/validity dates, customer name/contact, item descriptions, quantities, unit prices, line amounts, total, notes, and page numbering.
+- Added authenticated `GET /api/quotations/:id/pdf`. It loads the quotation through the existing quotation service (which includes stored `nameSnapshot`/`unitPrice` item rows) and returns `200` with `application/pdf`, `Content-Disposition: attachment; filename="<number>.pdf"`, and a content length.
+- The PDF service never queries products, so product renames and price edits cannot alter an existing quotation PDF. It also contains no generation timestamp, so repeated downloads of an unchanged quotation have stable extracted text.
+- Generation failures are wrapped in `HttpError(500, "PDF_ERROR", "Unable to generate quotation PDF")`; quotation lookup/validation failures still return their existing `404 NOT_FOUND` / `400 VALIDATION_ERROR` responses.
+- Added `server/tests/pdf.unit.test.js`: renders a PDF and extracts text with `pdf-parse`, verifies document metadata/customer/item/price/total content, verifies PDF signature, covers `formatPdfDate` UTC and fallback behavior, and injects a failing document factory to prove the `PDF_ERROR` mapping.
+- Added `server/tests/quotations.pdf.test.js`: provisions a disposable PostgreSQL database and verifies authentication, `application/pdf` content type, attachment filename, PDF signature, extracted number/customer/snapshot/prices/totals/notes, stable text before and after a product rename/price change, absence of the new product name/price, and standard `404`/`400` errors for missing/malformed ids.
+- `server`: `npm run lint` passed; `npm test` passed (23 files, 446 tests, including 7 new PDF tests).
+- No client files changed, so the client suite/build were not required for this backend-only ticket.
+
+**Notes / decisions:**
+- `pdfkit@^0.21.0` is now a server runtime dependency; `pdf-parse@^2.4.5` is a dev dependency used only to extract text in tests.
+- The PDF route reuses `quotationService.getQuotation`, which loads stored quotation items and customer contact data but does not join live product records. No product name or price is re-read during rendering.
+- Customer address is not included because the quotation serialization does not expose it; the PDF shows customer name, email, and phone, which satisfies the documented "customer" content requirement. Adding address would require expanding the quotation API response and was left out of this ticket's scope.
+- The renderer supports multi-page item tables and draws page numbers via PDFKit's buffered pages. Long notes continue in normal PDFKit flow.
+- `npm audit` still reports the pre-existing `cross-spawn` (via eslint/prisma) and Prisma `effect` advisories; the newly added PDF dependencies add no reported advisories.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -527,7 +550,7 @@ None.
 |---|---|---|
 | T18 | Quotation backend core | `[x]` |
 | T19 | Quotation approval and rejection | `[x]` |
-| T20 | Quotation PDF | `[ ]` |
+| T20 | Quotation PDF | `[x]` |
 | T21 | Quotation frontend | `[ ]` |
 | T22 | Quotation end-to-end verification | `[ ]` |
 
@@ -635,12 +658,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T19` are complete; M1, M2, and M3 are closed, and M4 is in progress. Start with `T20` (quotation PDF). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T20` are complete; M1, M2, and M3 are closed, and M4 is in progress. Start with `T21` (quotation frontend). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, and customers are live against the API; the quotation backend is live but its page remains a placeholder until `T21`, and the other business pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, and customers are live against the API; the quotation backend (including PDF output) is live but its page remains a placeholder until `T21`, and the other business pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -668,3 +691,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T17`: added a committed customer API E2E workflow test and verified the live UI through headless Brave against real PostgreSQL. Creation, case-insensitive search, editing, detail counts/summaries, reference-safe `409` deletion, unreferenced deletion, and pagination all passed. Server lint and all 332 tests pass; client lint, all 37 tests, and the production build pass. Added `docs/verification/T17-customers.md` and closed M3. |
 | 2026-12-02 | Completed `T18`: added the authenticated quotation backend core with draft creation, listing/filtering/search, detail retrieval, draft-only item replacement, product name/price snapshots, computed totals, transactional `QT-YYYY-0001` yearly numbering, and `QUOTATION_CREATED` activity events. Added 37 unit and 34 disposable-PostgreSQL Supertest tests. Server lint and all 403 tests pass. M4 is in progress. |
 | 2026-12-02 | Completed `T19`: added owner-confirmed quotation approval (both `customerApprovedAt` and `approvedAt`), terminal rejection, and validity extension for draft/approved quotations, with expiry and transition guards plus a `QUOTATION_APPROVED` activity event. Added unit and disposable-PostgreSQL Supertest coverage. Server lint and all 439 tests pass. M4 is in progress; T20 is next. |
+| 2026-12-02 | Completed `T20`: added the PDFKit `pdfService.renderQuotation` and authenticated `GET /api/quotations/:id/pdf`, rendering quotations from stored snapshots with `application/pdf` downloads and `PDF_ERROR` failure handling. Added text-extracted content, snapshot-stability, auth, and error tests using `pdf-parse`. Server lint and all 446 tests pass. M4 is in progress; T21 is next. |
