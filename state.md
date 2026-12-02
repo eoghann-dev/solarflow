@@ -24,7 +24,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M3 — Customers** — complete (T15–T17 complete).
 
-**M4 — Quotations** — in progress (T18–T20 complete; T21–T22 pending).
+**M4 — Quotations** — in progress (T18–T21 complete; T22 pending).
 
 ## Current development status
 
@@ -48,8 +48,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T16` is complete: the customers page is live against `/api/customers` with search, 20-row pagination, create/edit forms, reference-safe deletion with confirmation, and a detail modal showing contact information plus quotation/invoice/installation counts and summaries. RTL tests and a headless-Firefox smoke test pass.
 - `T17` is complete: the customer slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Brave run of the live UI. Customer creation, case-insensitive search, editing, detail counts/summaries, reference-safe deletion (`409`), and unreferenced deletion all passed. Evidence is in `docs/verification/T17-customers.md`.
 - `T20` is complete: `pdfService.renderQuotation` renders PDFKit quotations from stored item snapshots and document metadata, and authenticated `GET /api/quotations/:id/pdf` returns an `application/pdf` attachment; generation failures are reported as `PDF_ERROR`.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, and customers are live; the quotation backend (including PDF output) is live and its page remains a placeholder until `T21`; the dashboard summary begins with `T37`.
-- Next ticket: `T21` (quotation frontend); M4 is in progress.
+- `T21` is complete: the quotation pages are live against `/api/quotations`, with search/status filters, 20-row pagination, a customer/product builder with quantity and price overrides plus live totals, draft editing, approve/reject actions, validity extension, snapshot-based detail rendering, expired badges, and PDF download. RTL tests and a headless-Chrome smoke test pass.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, and quotations are live; the dashboard summary begins with `T37`.
+- Next ticket: `T22` (quotation end-to-end verification); M4 is in progress.
 
 ## Status legend
 
@@ -503,6 +504,29 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `npm audit` still reports the pre-existing `cross-spawn` (via eslint/prisma) and Prisma `effect` advisories; the newly added PDF dependencies add no reported advisories.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T21 — Quotation frontend
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `client/src/services/quotations.js` for list/get/create/update/approve/reject/validity/convert plus a `quotationPdfUrl` helper. Every request goes through `apiRequest`, so the session cookie, normalized errors, and `VITE_API_URL` handling stay centralized.
+- Replaced the three quotation placeholders with live pages: `QuotationsPage` (case-insensitive search, status filter, 20-row pagination, status/expired badges, loading/empty/error states), `QuotationNewPage` (builder), and `QuotationDetailPage` (summary, snapshot items, notes, customer contact, actions).
+- Added `client/src/lib/quotationForm.js` for money/date formatting, expiry detection, form/payload mapping, and validation mirroring the server: required customer, at least one line, unique products, positive integer quantities, optional non-negative prices with at most two decimals, and a 2000-character notes limit.
+- The builder loads up to 100 customers and products, supports multiple product lines, quantity edits, optional unit-price overrides (blank snapshots the current product price), live line and quotation totals, add/remove lines, and both create and draft-edit flows. A date-only validity value is sent as the end of that UTC day.
+- The detail page records `customerApprovedAt` in an approval modal, confirms terminal rejection with a reason-free confirmation, and extends validity for `DRAFT`/`APPROVED` quotations. While `validUntil < now`, Approve is disabled and Convert is hidden; a future validity re-enables approval and reappears conversion for approved quotations.
+- PDF download is an authenticated link to `/api/quotations/:id/pdf` opened in a new tab, so the browser sends the session cookie and handles the attachment.
+- Added 16 RTL tests across `QuotationsPage.test.jsx`, `QuotationNewPage.test.jsx`, and `QuotationDetailPage.test.jsx`, covering list filtering/pagination/expiry, builder totals and payloads, customer/product/duplicate validation, approval payload and success state, rejection, conversion navigation, expired gating and validity extension, draft editing, PDF link/target, and error retries.
+- `client`: `npm run lint` passed; `npm test` passed (8 files, 53 tests; 16 new quotation tests); `npm run build` passed (`337.74 kB` JS, `18.90 kB` CSS).
+- `npm.cmd run dev` under a headless-Chrome smoke run against a stub API through the Vite proxy passed 10 checks: list/expired badge, builder lookups, live totals, draft creation, PDF endpoint download, approval, expired approval blocking, validity renewal, and no page-level horizontal overflow at 1440 px and 600 px. PostgreSQL is not running locally, so the manual UI pass used a fetch-compatible stub rather than the live database; T22 will repeat the flow against real PostgreSQL.
+
+**Notes / decisions:**
+- `POST /api/quotations/:id/convert` is documented and required by T21's detail view, but its backend lands in T23. The button is shown for approved, unconverted, unexpired quotations and calls the documented service; while T23 is pending the route returns `404`, and the UI reports that conversion will be available once the invoice module is enabled instead of crashing. Approval, rejection, validity, and PDF are fully backed today.
+- Convert visibility follows the acceptance wording exactly: only approved, unconverted, and unexpired quotations show the action. Approval remains visible but disabled for expired drafts so the blocked state is explicit; the expired banner and Extend validity action explain the remedy.
+- The builder's lookup selectors load the first 100 customers/products using the documented maximum page size. A search picker was not added; this is sufficient for MVP-scale data and can be upgraded when customer/product volumes grow.
+- Reject and convert use the shared `ConfirmDialog`; it gained a `confirmVariant` prop so conversion can use a primary confirmation while destructive rejection keeps the danger button. Existing customers callers are unchanged because the default stays `danger`.
+- No hardcoded quotation figures remain, and no direct `fetch` calls or hardcoded API hosts were introduced in pages/components.
+- No server files, schema changes, migrations, or specification files were modified. No new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -551,7 +575,7 @@ None.
 | T18 | Quotation backend core | `[x]` |
 | T19 | Quotation approval and rejection | `[x]` |
 | T20 | Quotation PDF | `[x]` |
-| T21 | Quotation frontend | `[ ]` |
+| T21 | Quotation frontend | `[x]` |
 | T22 | Quotation end-to-end verification | `[ ]` |
 
 ### M5 — Invoices
@@ -658,12 +682,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T20` are complete; M1, M2, and M3 are closed, and M4 is in progress. Start with `T21` (quotation frontend). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T21` are complete; M1, M2, and M3 are closed, and M4 is in progress. Start with `T22` (quotation end-to-end verification). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, and customers are live against the API; the quotation backend (including PDF output) is live but its page remains a placeholder until `T21`, and the other business pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, and quotations are live against the API; the invoice, installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion is wired to the documented endpoint but cannot succeed until `T23` adds it.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -692,3 +716,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T18`: added the authenticated quotation backend core with draft creation, listing/filtering/search, detail retrieval, draft-only item replacement, product name/price snapshots, computed totals, transactional `QT-YYYY-0001` yearly numbering, and `QUOTATION_CREATED` activity events. Added 37 unit and 34 disposable-PostgreSQL Supertest tests. Server lint and all 403 tests pass. M4 is in progress. |
 | 2026-12-02 | Completed `T19`: added owner-confirmed quotation approval (both `customerApprovedAt` and `approvedAt`), terminal rejection, and validity extension for draft/approved quotations, with expiry and transition guards plus a `QUOTATION_APPROVED` activity event. Added unit and disposable-PostgreSQL Supertest coverage. Server lint and all 439 tests pass. M4 is in progress; T20 is next. |
 | 2026-12-02 | Completed `T20`: added the PDFKit `pdfService.renderQuotation` and authenticated `GET /api/quotations/:id/pdf`, rendering quotations from stored snapshots with `application/pdf` downloads and `PDF_ERROR` failure handling. Added text-extracted content, snapshot-stability, auth, and error tests using `pdf-parse`. Server lint and all 446 tests pass. M4 is in progress; T21 is next. |
+| 2026-12-02 | Completed `T21`: replaced the quotation placeholders with live list, builder, and detail pages plus a quotation service and form helpers. Added search/status filters, pagination, customer/product selection, quantity and price overrides, live totals, draft editing, approval with `customerApprovedAt`, rejection, validity extension, expired gating, snapshot rendering, PDF download, and loading/empty/error/success states. Added 16 RTL tests and a 10-check headless-Chrome smoke test. Client lint, all 53 tests, and the production build pass. M4 remains in progress; T22 is next. |
