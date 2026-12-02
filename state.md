@@ -24,7 +24,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M3 — Customers** — complete (T15–T17 complete).
 
-**M4 — Quotations** — in progress (T18–T21 complete; T22 pending).
+**M4 — Quotations** — complete (T18–T22 complete).
 
 ## Current development status
 
@@ -49,8 +49,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T17` is complete: the customer slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Brave run of the live UI. Customer creation, case-insensitive search, editing, detail counts/summaries, reference-safe deletion (`409`), and unreferenced deletion all passed. Evidence is in `docs/verification/T17-customers.md`.
 - `T20` is complete: `pdfService.renderQuotation` renders PDFKit quotations from stored item snapshots and document metadata, and authenticated `GET /api/quotations/:id/pdf` returns an `application/pdf` attachment; generation failures are reported as `PDF_ERROR`.
 - `T21` is complete: the quotation pages are live against `/api/quotations`, with search/status filters, 20-row pagination, a customer/product builder with quantity and price overrides plus live totals, draft editing, approve/reject actions, validity extension, snapshot-based detail rendering, expired badges, and PDF download. RTL tests and a headless-Chrome smoke test pass.
+- `T22` is complete: the quotation slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and the activity events all passed. Evidence is in `docs/verification/T22-quotations.md`.
 - The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, and quotations are live; the dashboard summary begins with `T37`.
-- Next ticket: `T22` (quotation end-to-end verification); M4 is in progress.
+- Next ticket: `T23` (invoice conversion and read API); M5 is in progress.
 
 ## Status legend
 
@@ -527,6 +528,25 @@ SolarFlow is an admin-only business management system for a solar installation b
 - No hardcoded quotation figures remain, and no direct `fetch` calls or hardcoded API hosts were introduced in pages/components.
 - No server files, schema changes, migrations, or specification files were modified. No new blockers or ambiguities were introduced.
 
+### T22 — Quotation end-to-end verification
+
+**Completed:** 2026-12-02
+
+**Verification:**
+- Added `server/tests/quotations.e2e.test.js`, which provisions a throwaway PostgreSQL database and drives the quotation slice through the real Express app: customer/product creation, multi-item draft creation, list/search/status filtering, draft editing with item replacement, approval with both timestamps, non-draft edit rejection, PDF download and text extraction, product rename/price change with snapshot stability, expired approval blocking and validity extension, terminal rejection, and list pagination.
+- The E2E test verifies the yearly `QT-YYYY-0001` number, stored item snapshots, recomputed totals, both activity events (`QUOTATION_CREATED`, `QUOTATION_APPROVED`), the standard `409 INVALID_STATE` transitions, the `REJECTED` PDF status, and that the approved PDF text is identical before and after a source product rename/price change.
+- `server`: `npm test` passed (24 files, 450 tests); `npm run lint` passed.
+- `client`: `npm test` passed (8 files, 53 tests); `npm run lint` passed; `npm run build` passed (`337.74 kB` JS, `18.90 kB` CSS).
+- A headless-Chrome smoke test ran the live Vite client through the `/api` proxy against the real Express API and PostgreSQL. All 16 checks passed: unauthenticated redirect; seeded login; live list with expired badge; builder lookups and live totals; draft creation; PDF link and snapshot content; draft editing; approval with customer timestamp; product-change snapshot stability and unchanged PDF; expired approval blocking; validity extension; terminal rejection; API state confirmation; no page-level horizontal overflow at 1440px/600px; and no browser runtime errors.
+- Full evidence and the acceptance checklist mapping are in `docs/verification/T22-quotations.md`.
+- No application code changes were required; no quotation defects were found.
+
+**Notes / decisions:**
+- Invoice conversion remains out of scope for T22 and is delivered by T23; the verification covered the quotation lifecycle through approval, PDF output, and rejection.
+- The verification environment used a disposable PostgreSQL 19 cluster on `127.0.0.1:55432`; it was removed after verification. Server tests continue to use disposable databases and never touch development or production data.
+- The committed E2E test complements the existing quotation integration and PDF suites by asserting the whole workflow and snapshot/PDF stability across product changes rather than individual routes in isolation.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -576,7 +596,7 @@ None.
 | T19 | Quotation approval and rejection | `[x]` |
 | T20 | Quotation PDF | `[x]` |
 | T21 | Quotation frontend | `[x]` |
-| T22 | Quotation end-to-end verification | `[ ]` |
+| T22 | Quotation end-to-end verification | `[x]` |
 
 ### M5 — Invoices
 
@@ -682,7 +702,7 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T21` are complete; M1, M2, and M3 are closed, and M4 is in progress. Start with `T22` (quotation end-to-end verification). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T22` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T23` (invoice conversion and read API). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -717,3 +737,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-02 | Completed `T19`: added owner-confirmed quotation approval (both `customerApprovedAt` and `approvedAt`), terminal rejection, and validity extension for draft/approved quotations, with expiry and transition guards plus a `QUOTATION_APPROVED` activity event. Added unit and disposable-PostgreSQL Supertest coverage. Server lint and all 439 tests pass. M4 is in progress; T20 is next. |
 | 2026-12-02 | Completed `T20`: added the PDFKit `pdfService.renderQuotation` and authenticated `GET /api/quotations/:id/pdf`, rendering quotations from stored snapshots with `application/pdf` downloads and `PDF_ERROR` failure handling. Added text-extracted content, snapshot-stability, auth, and error tests using `pdf-parse`. Server lint and all 446 tests pass. M4 is in progress; T21 is next. |
 | 2026-12-02 | Completed `T21`: replaced the quotation placeholders with live list, builder, and detail pages plus a quotation service and form helpers. Added search/status filters, pagination, customer/product selection, quantity and price overrides, live totals, draft editing, approval with `customerApprovedAt`, rejection, validity extension, expired gating, snapshot rendering, PDF download, and loading/empty/error/success states. Added 16 RTL tests and a 10-check headless-Chrome smoke test. Client lint, all 53 tests, and the production build pass. M4 remains in progress; T22 is next. |
+| 2026-12-02 | Completed `T22`: added a committed quotation API E2E workflow test and verified the live UI through headless Chrome against real PostgreSQL. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and activity events all passed. Server lint and all 450 tests pass; client lint, all 53 tests, and the production build pass. Added `docs/verification/T22-quotations.md` and closed M4. |
