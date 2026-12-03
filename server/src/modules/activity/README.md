@@ -46,8 +46,8 @@ If the surrounding transaction rolls back, the activity row rolls back too.
 Invalid events reject with `HttpError` (`400 VALIDATION_ERROR`), so they travel
 through the standard API error shape if a caller exposes them.
 
-`PAYMENT_RECORDED` is a valid reserved type, but no module may emit payment
-events while `BLK-01` is open.
+`PAYMENT_RECORDED` is a valid reserved type, but payments are outside the MVP
+(`BLK-01` resolved), so no module may emit payment events.
 
 ## Reading the feed
 
@@ -71,7 +71,7 @@ const nextPage = await list(20, page.at(-1)?.id);
 | Invoices | `INVOICE_ISSUED`, `INVOICE_VOIDED` |
 | Installations | `INSTALLATION_CREATED`, `INSTALLATION_STATUS_CHANGED`, `INSTALLATION_COMPLETED`, `INSTALLATION_CANCELLED` |
 | Inventory | `INVENTORY_RECEIPT`, `INVENTORY_RESERVATION`, `INVENTORY_RELEASE`, `INVENTORY_DEDUCTION`, `INVENTORY_RETURN`, `INVENTORY_ADJUSTMENT`, `INVENTORY_DAMAGE` |
-| Payments (reserved) | `PAYMENT_RECORDED` — do not emit while `BLK-01` is open |
+| Payments (reserved) | `PAYMENT_RECORDED` — reserved; do not emit (payments are out of MVP) |
 
 Inventory movements remain the stock source of truth; activity rows are the
 user-facing summary feed.

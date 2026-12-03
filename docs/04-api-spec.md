@@ -70,18 +70,18 @@ No `PATCH` or `DELETE` for invoices. Active installations are `PENDING`, `SCHEDU
 
 | Method | Path | Body / notes |
 |---|---|---|
-| GET | `/installations` | `?status&customerId` |
-| POST | `/installations` | `{ customerId, invoiceId?, scheduledFor?, notes?, items }`; use `{ invoiceItemId, quantity }` for invoice-backed lines or `{ productId, quantity }` for standalone lines; do not mix |
-| GET | `/installations/:id` | Include items with outstanding released qty and product/invoice references |
-| PATCH | `/installations/:id` | `{ status?, scheduledFor?, notes? }`; validates transitions |
-| POST | `/installations/:id/release` | `{ items: [{ itemId, quantity }] }`; audit-only release |
-| POST | `/installations/:id/consume` | `{ items: [{ itemId, quantity }] }`; records actual installed quantities; no stock deduction yet |
-| POST | `/installations/:id/return` | `{ items: [{ itemId, quantity }] }`; undamaged return to available stock |
-| POST | `/installations/:id/damage` | `{ items: [{ itemId, quantity, reason }] }`; separate immediate inventory adjustment |
-| POST | `/installations/:id/complete` | Requires zero outstanding released; applies consumption deductions and creates warranties |
-| POST | `/installations/:id/cancel` | `{ reason? }`; applies recorded consumption deductions and returns usable quantities |
+| GET | `/installations` | `?status&customerId&page&limit` |
+| POST | `/installations` | `{ customerId, invoiceId?, scheduledFor?, notes?, items }`; use `{ invoiceItemId, quantity }` for invoice-backed lines or `{ productId, quantity }` for standalone lines; do not mix; invoice must belong to the customer and must not be `VOID`; quantities cannot exceed the invoice item quantity or planned line quantity; numbers are `INS-0001` |
+| GET | `/installations/:id` | Include items with `outstandingReleased`/`releasable`, product/invoice references, and generated warranties |
+| PATCH | `/installations/:id` | `{ status?, scheduledFor?, notes? }`; allows only `PENDING → SCHEDULED → IN_PROGRESS`; use the complete/cancel endpoints for terminal states |
+| POST | `/installations/:id/release` | `{ items: [{ itemId, quantity }] }`; invoice-backed: audit-only release; standalone: deducts `onHand` |
+| POST | `/installations/:id/consume` | `{ items: [{ itemId, quantity }] }`; records actual installed quantities; no stock deduction |
+| POST | `/installations/:id/return` | `{ items: [{ itemId, quantity }] }`; invoice-backed: releases reservation; standalone: restores `onHand` |
+| POST | `/installations/:id/damage` | `{ items: [{ itemId, quantity, reason }] }`; invoice-backed: deducts `onHand` and `reserved`; standalone: writes off released units without a second deduction |
+| POST | `/installations/:id/complete` | Requires status `IN_PROGRESS` and zero outstanding released; deducts invoice-backed consumption and creates warranties |
+| POST | `/installations/:id/cancel` | `{ reason? }`; applies invoice-backed consumption deductions and returns remaining usable released quantities |
 
-Quantity exceeding an allowed amount returns `409 INVALID_STATE`; no partial clamping for these explicit actions. Standalone installation inventory actions are pending `BLK-02`; creation is supported, but release/consume/return/damage behavior for invoice-less lines must not be implemented until defined.
+Quantity exceeding an allowed amount returns `409 INVALID_STATE`; no partial clamping for these explicit actions. Standalone lines are supported and no longer blocked: they never reserve stock, release deducts `onHand` only when availability allows, return restores `onHand`, damage writes off already-released units, and completion finalizes consumption without a second deduction. Standalone actions still require `outstandingReleased >= quantity` for consume/return/damage.
 
 ## Warranties & dashboard
 
@@ -93,4 +93,4 @@ Quantity exceeding an allowed amount returns `409 INVALID_STATE`; no partial cla
 | GET | `/alerts/warranties` | Expiring/expired warranties |
 | GET | `/dashboard/summary` | `{ inventoryValue, lowStockCount, activeInstallations, pendingQuotations, invoiceShortages, expiringWarranties, recentActivity }` |
 
-`inventoryValue = sum(unitCost * onHand)`. `recentActivity` reads the append-only `Activity` feed and includes quotation creation/approval, invoice issuance/voiding, payment events when available, installation creation/status changes/completion/cancellation, and inventory receipts/reservations/releases/deductions/returns/adjustments. `PAYMENT_RECORDED` is reserved pending `BLK-01`.
+`inventoryValue = sum(unitCost * onHand)`. `recentActivity` reads the append-only `Activity` feed and includes quotation creation/approval, invoice issuance/voiding, installation creation/status changes/completion/cancellation, and inventory receipts/reservations/releases/deductions/returns/adjustments. `PAYMENT_RECORDED` remains reserved but is not emitted; payments are outside the MVP (`BLK-01` resolved).

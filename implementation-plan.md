@@ -1027,7 +1027,7 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 
 **Dependencies:** T23, T24.
 
-**Blockers:** None for creation. `AMB-02` is resolved: `invoiceItemId` is optional and standalone installations are supported. Inventory actions for standalone lines remain blocked by `BLK-02`.
+**Blockers:** None. `AMB-02` is resolved: `invoiceItemId` is optional and standalone installations are supported. `BLK-02` is resolved: standalone release deducts `onHand` (see T29).
 
 **Required specification files:** `R-BE`.
 
@@ -1035,8 +1035,9 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 - Implement create/list/get/update for installations; paginate lists with default 20 and maximum 100.
 - For invoice-backed installations, create planned lines from invoice items.
 - For standalone installations, create lines with `productId` and `invoiceItemId = null`; disallow mixing line types in one installation.
-- Enforce `PENDING → SCHEDULED → IN_PROGRESS → COMPLETED` and `CANCELLED` from non-completed states.
-- Validate scheduled dates, notes, and line quantities.
+- Enforce `PENDING → SCHEDULED → IN_PROGRESS → COMPLETED` and `CANCELLED` from non-completed states; `PATCH` only moves forward to `IN_PROGRESS`, while `/complete` and `/cancel` own the terminal states.
+- Validate scheduled dates, notes, and line quantities; invoice-backed quantities cannot exceed the invoice item quantity, and one invoice item cannot be used by another non-cancelled installation.
+- Generate global `INS-0001` numbers transactionally with an advisory lock.
 - Write `INSTALLATION_CREATED` and `INSTALLATION_STATUS_CHANGED` activity events.
 
 **Acceptance criteria:**
@@ -1062,15 +1063,17 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 
 **Dependencies:** T10, T11, T28.
 
-**Blockers:** `BLK-02` blocks inventory actions for standalone installation lines. Invoice-backed lines can proceed.
+**Blockers:** None. `BLK-02` is resolved: standalone lines release/deduct `onHand` and do not reserve.
 
 **Required specification files:** `R-BE`.
 
 **Implementation tasks:**
-- Implement release, consume, return, and damage endpoints for invoice-backed lines.
+- Implement release, consume, return, and damage endpoints for both line types.
 - Enforce `releasable` and `outstandingReleased` rules.
+- Invoice-backed release is audit-only; standalone release deducts `onHand` and requires `available >= q`.
 - Consume records actual installed quantities only; do not change `onHand` or `reserved`.
-- Damage is a separate immediate adjustment: deduct `onHand` and `reserved`.
+- Invoice-backed damage deducts `onHand` and `reserved`; standalone damage writes off already-released units without a second deduction.
+- Invoice-backed return releases reservation; standalone return restores `onHand`.
 - Update installation item aggregates, invoice item aggregates, product counters, and movements in one transaction.
 - Require a reason for damage.
 - Re-run allocation after return/damage.
@@ -1084,11 +1087,11 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 - Damage deducts `onHand` and `reserved` and requires a reason.
 - Over-quantity actions are rejected.
 - Partial quantities are supported.
-- Standalone inventory actions remain disabled until `BLK-02` is resolved.
+- Standalone release deducts `onHand`; return restores it; damage does not double-deduct; consume records actuals.
 
 **Testing requirements:**
-- Unit tests for each action and invariant.
-- Supertest tests for valid, over-quantity, standalone-blocked, and unauthorized actions.
+- Unit tests for each action and invariant, including standalone counter effects.
+- Supertest tests for valid, over-quantity, standalone, and unauthorized actions.
 - Transaction rollback test.
 
 **Expected deliverables:**
@@ -1102,7 +1105,7 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 
 **Dependencies:** T29.
 
-**Blockers:** None for invoice-backed installations. `BLK-02` still blocks standalone inventory actions.
+**Blockers:** None. `BLK-02` is resolved: standalone completion finalizes consumption without a second deduction.
 
 **Required specification files:** `R-BE`.
 
@@ -1111,7 +1114,7 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 - Apply `CONSUME` deductions for recorded consumed quantities: `onHand -= q`, `reserved -= q`, `invoiceItem.reservedQty -= q`, `invoiceItem.consumedQty += q`, and write `CONSUME` movements.
 - Set `completedAt` and status `COMPLETED`.
 - Create one warranty per consumed installation line using the product default duration.
-- Implement cancellation: apply `CONSUME` for recorded consumed quantities, return remaining usable quantities, and set `CANCELLED`.
+- Implement cancellation: apply `CONSUME` for recorded consumed quantities on invoice-backed lines, return remaining usable quantities, keep standalone consumption already deducted at release, and set `CANCELLED`.
 - Write `INSTALLATION_COMPLETED` and `INSTALLATION_CANCELLED` activity events.
 - Make completion/cancellation idempotent and transactional.
 - Expose the created warranties in the installation response.
@@ -1145,11 +1148,11 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 
 **Implementation tasks:**
 - Build installation list with status/customer filters.
-- Support invoice-backed and standalone installation creation; disable standalone inventory actions pending `BLK-02`.
+- Support invoice-backed and standalone installation creation with the same action forms.
 - Build detail view with planned/released/consumed/returned/damaged quantities.
 - Add status controls and schedule/notes editing.
 - Add release, consume, return, and damage forms with client-side checks.
-- Make clear that consume records actual quantities and completion applies stock deductions.
+- Make clear that consume records actual quantities, invoice-backed completion applies stock deductions, and standalone release already deducted stock.
 - Add complete/cancel actions with confirmation.
 - Display generated warranties.
 
@@ -1158,7 +1161,7 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 - Action forms prevent over-quantity submissions.
 - Damage requires a reason.
 - Complete is disabled with outstanding released stock.
-- Standalone inventory actions are visibly disabled pending `BLK-02`.
+- Standalone actions are fully enabled and show their `onHand` effects.
 - No hardcoded installation data remains.
 
 **Testing requirements:**
@@ -1307,7 +1310,7 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 
 **Dependencies:** T12, T19, T24, T33.
 
-**Blockers:** `BLK-01` blocks payment activity only; all other activity types can proceed. `AMB-03` and `AMB-09` are resolved.
+**Blockers:** None. `BLK-01` is resolved: payments stay out of the MVP, so the feed excludes payment events. `AMB-03` and `AMB-09` are resolved.
 
 **Required specification files:** `R-BE`.
 
@@ -1317,7 +1320,7 @@ T14 + T22 + T27 + T32 + T35 + T38 -> T39 -> T40 -> T41 -> T42 -> T43
 - Calculate inventory value as `sum(unitCost * onHand)`.
 - Read recent activity from the append-only `Activity` feed, newest first.
 - Include quotation creation/approval, invoice issuance/voiding, installation creation/status changes/completion/cancellation, and inventory receipts/reservations/releases/deductions/returns/adjustments.
-- Keep `PAYMENT_RECORDED` reserved pending `BLK-01`.
+- Do not emit `PAYMENT_RECORDED`; payments are outside the MVP.
 - Require authentication.
 
 **Acceptance criteria:**
@@ -1589,17 +1592,17 @@ The original ambiguities and inconsistencies were resolved by the owner on 2026-
 | `INC-02` | Plain CSS; no Tailwind. |
 | `INC-03` | `bcryptjs` (bcrypt-compatible). |
 
-**Remaining blockers and assumptions:**
+**Resolved blockers and confirmed assumptions (2026-12-03):**
 
-| ID | Issue | Affected tickets | Required action |
-|---|---|---|---|
-| `BLK-01` | Payments are outside the MVP, but recent activity must track payment events. | T36 | Confirm whether payments enter scope; until then `PAYMENT_RECORDED` stays reserved and no payment model/endpoints are built. |
-| `BLK-02` | Reservation/release/consume semantics for standalone (invoice-less) installation lines are undefined. | T29, T30, T31, T32 | Define standalone inventory behavior before enabling those actions; creation is supported now. |
-| `ASM-01` | Renewal is modeled as extending `validUntil`; no new quotation is created. | T19 | Confirm or replace with a renewal-document model. |
-| `ASM-02` | Cancellation deducts recorded consumption and returns remaining usable quantities. | T30 | Confirm the cancellation inventory treatment. |
-| `ASM-03` | Yearly numbering applies to quotations/invoices only; installation numbers remain `INS-0001`. | T28 | Confirm installation numbering. |
-| `ASM-04` | Inventory value is `unitCost * onHand`. | T36 | Confirm the quantity basis. |
-| `ASM-05` | An append-only `Activity` table feeds recent activity; movements remain the stock source of truth. | T04A, T36 | Confirm the storage approach. |
+| ID | Resolution |
+|---|---|
+| `BLK-01` | Payments stay outside the MVP. `PAYMENT_RECORDED` remains reserved but is never emitted; the activity feed excludes payments. |
+| `BLK-02` | Standalone lines never reserve stock. Release deducts `onHand`, return restores it, consume records actuals, damage writes off released units, completion finalizes consumption, and cancellation returns unreconciled released units. |
+| `ASM-01` | Renewal extends `validUntil`; no new quotation is created. |
+| `ASM-02` | Cancellation deducts recorded consumption and returns remaining usable released quantities. |
+| `ASM-03` | Quotations/invoices use yearly numbers; installation numbers remain `INS-0001`. |
+| `ASM-04` | Inventory value is `unitCost * onHand`. |
+| `ASM-05` | An append-only `Activity` table feeds recent activity; movements remain the stock source of truth. |
 
 ## 8. Ticket completion protocol
 

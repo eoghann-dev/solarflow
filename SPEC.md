@@ -1,6 +1,6 @@
 # SolarFlow Implementation Specification
 
-`PROJECT.md` is the product source of truth. `SPEC.md` is the canonical requirements filename; there is no `specs.md`. These specs turn the requirements into implementation contracts for the AI agent. Where `README.md` / `TODO.md` mention payments, PWA/offline, photos, suppliers, or a customer portal, treat those as **future work**, not MVP. Payments remain outside the MVP; the activity taxonomy reserves a payment event pending `BLK-01`.
+`PROJECT.md` is the product source of truth. `SPEC.md` is the canonical requirements filename; there is no `specs.md`. These specs turn the requirements into implementation contracts for the AI agent. Where `README.md` / `TODO.md` mention payments, PWA/offline, photos, suppliers, or a customer portal, treat those as **future work**, not MVP. Payments remain outside the MVP; the activity taxonomy reserves a payment event (`BLK-01` resolved).
 
 ## MVP definition
 
@@ -12,7 +12,7 @@ Admin-only web app for one solar installer: manage customers and products/stock,
 - Products, on-hand/reserved/available stock, movement ledger, low-stock alerts.
 - Customers, quotations, owner-confirmed approval, PDF, conversion to invoice.
 - Immutable invoices; voiding preserves history; approval reserves stock; shortage flag.
-- Installations with status workflow, stock release, consumption, returns, damage; installations may be invoice-backed or standalone. Standalone inventory actions remain pending `BLK-02`.
+- Installations with status workflow, stock release, consumption, returns, damage; installations may be invoice-backed or standalone. Standalone lines skip invoice reservation; releasing a standalone line deducts physical stock, returning it restores stock, and completion finalizes recorded consumption.
 - Warranties with computed expiry and in-app alerts.
 - Dashboard with low-stock and expiring-warranty summaries, valued at unit cost.
 - Append-only recent-activity feed covering document, installation, and inventory events.
@@ -20,7 +20,7 @@ Admin-only web app for one solar installer: manage customers and products/stock,
 ## Explicitly out of scope for MVP
 
 - Public signup, customer portal, employee accounts / RBAC.
-- Payment collection or balance tracking (the activity taxonomy reserves `PAYMENT_RECORDED`, but no payment model or endpoints are in MVP; see `BLK-01`).
+- Payment collection or balance tracking. `PAYMENT_RECORDED` stays in the activity taxonomy as a reserved value, but no payment model, endpoints, UI, or activity events are part of the MVP.
 - Supplier/purchase-order management, barcode scanning, photo attachments.
 - Advanced scheduling, reporting, PWA/offline, automated email/SMS delivery.
 
@@ -61,13 +61,15 @@ Admin-only web app for one solar installer: manage customers and products/stock,
 - **Password hashing:** `bcryptjs` (bcrypt-compatible).
 - **Installation inventory timing:** physical stock is deducted when installation completion is recorded. Partial completion deducts only actual installed quantities. Cancellation returns usable quantities to available stock. Damage is a separate inventory adjustment.
 - **Partial reservations:** invoice demand above available stock reserves what is available and flags the remainder as a shortage.
+- **Payments:** keep payments out of the MVP. No payment model, endpoints, UI, or `PAYMENT_RECORDED` activity events are built. The activity type remains reserved for a future release (`BLK-01` resolved 2026-12-03).
+- **Standalone installation inventory:** standalone lines have no invoice reservation. Release deducts `onHand` (guarded by availability), return restores `onHand`, consume records actual installed quantities, damage writes off already-released units without a second deduction, completion finalizes consumption without deducting again, and cancellation returns unreconciled released units (`BLK-02` resolved 2026-12-03).
 
-## Open blockers and assumptions
+## Resolved blockers and confirmed assumptions
 
-- **`BLK-01` — Payments activity:** payments are outside the MVP and have no model/endpoints, but recent activity is required to track payments. The activity type is reserved; confirm whether payments are in scope before implementing payment events.
-- **`BLK-02` — Standalone installation inventory:** installations may exist without invoices, but reservation/release/consume semantics for invoice-less lines are not defined.
-- **`ASM-01` — Renewal:** renewing an expired quotation is modeled as extending `validUntil`; no new quotation is created.
-- **`ASM-02` — Cancellation:** cancellation applies consumption deductions for recorded consumed quantities and returns remaining usable quantities.
-- **`ASM-03` — Installation numbers:** yearly numbering applies to quotations and invoices only; installation numbers remain `INS-0001` unless specified otherwise.
-- **`ASM-04` — Inventory value quantity:** inventory value is `unitCost * onHand`; confirm if a different quantity basis is intended.
-- **`ASM-05` — Activity storage:** an append-only `Activity` table feeds recent activity; inventory movements remain the stock source of truth.
+- **`BLK-01` — Payments activity (resolved 2026-12-03):** payments stay outside the MVP. `PAYMENT_RECORDED` remains a reserved enum value but no module emits it and the dashboard activity feed excludes payments.
+- **`BLK-02` — Standalone installation inventory (resolved 2026-12-03):** standalone release deducts `onHand`. Full semantics are defined in `docs/03-business-rules.md` §4 and `docs/04-api-spec.md` §Installations.
+- **`ASM-01` — Renewal (confirmed):** renewing an expired quotation extends `validUntil`; no new quotation is created.
+- **`ASM-02` — Cancellation (confirmed):** cancellation applies consumption deductions for recorded consumed quantities and returns remaining usable released quantities.
+- **`ASM-03` — Installation numbers (confirmed):** yearly numbering applies to quotations and invoices only; installation numbers remain `INS-0001`.
+- **`ASM-04` — Inventory value quantity (confirmed):** inventory value is `unitCost * onHand`.
+- **`ASM-05` — Activity storage (confirmed):** an append-only `Activity` table feeds recent activity; inventory movements remain the stock source of truth.

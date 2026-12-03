@@ -15,12 +15,13 @@
 | `STOCK_IN` | `+q` | 0 | `q > 0`; received purchase |
 | `ADJUSTMENT` | `±q` | 0 | `q` signed; `reason` required; result must keep `onHand >= reserved` |
 | `RESERVE` | 0 | `+q` | `q > 0`; allocation to an invoice line |
-| `RELEASE` | 0 | 0 | `q > 0`; audit-only transfer of reserved units to an installation |
-| `CONSUME` | `-q` | `-q` | `q > 0`; written at installation completion/cancellation for actual installed units |
-| `RETURN` | 0 | `-q` | `q > 0`; undamaged units returned to available stock |
-| `DAMAGE` | `-q` | `-q` | `q > 0`; `reason` required; separate adjustment when damage is reported |
+| `RELEASE` | 0 or `-q` | 0 | `q > 0`; invoice-backed: audit-only transfer of reserved units; standalone: `onHand -= q` (see §4) |
+| `CONSUME` | `-q` | `-q` | `q > 0`; written at invoice-backed installation completion/cancellation for actual installed units |
+| `RETURN` | 0 or `+q` | `-q` or 0 | `q > 0`; invoice-backed: `reserved -= q`; standalone: `onHand += q` (see §4) |
+| `DAMAGE` | `-q` or 0 | `-q` or 0 | `q > 0`; `reason` required; invoice-backed deducts both buckets; standalone writes off already-released units without a second deduction |
 
 - Low stock alert when `available <= product.lowStockThreshold` (threshold `0` disables it).
+- Standalone installation lines never reserve stock, so their `RELEASE`, `RETURN`, and `DAMAGE` movements use the standalone effects above. The movement row does not carry the line type; the linked `InstallationItem.invoiceItemId` identifies it.
 
 ## 2. Reservation allocation
 
@@ -43,15 +44,18 @@
 
 ## 4. Installations
 
-- Installations may be invoice-backed or standalone. Standalone items have `invoiceItemId = null` and a required `productId`. Standalone inventory reservation/release/consume semantics remain pending `BLK-02`; do not implement those actions until defined.
-- Status workflow: `PENDING → SCHEDULED → IN_PROGRESS → COMPLETED`; `CANCELLED` allowed from any non-completed state; `COMPLETED` is terminal.
-- For invoice-backed items, `releasable = invoiceItem.reservedQty - (releasedQty - consumedQty - returnedQty - damagedQty)`. Release must be `<= releasable` and writes audit-only `RELEASE`; it does not change `onHand` or `reserved`.
+- Installations may be invoice-backed or standalone. Standalone items have `invoiceItemId = null` and a required `productId`. An installation uses one line type exclusively; do not mix invoice-backed and standalone lines.
+- Status workflow: `PENDING → SCHEDULED → IN_PROGRESS → COMPLETED`; `CANCELLED` is allowed from any non-completed state; `COMPLETED` and `CANCELLED` are terminal. `PATCH /installations/:id` performs only the forward transitions up to `IN_PROGRESS`; `POST /complete` and `POST /cancel` are the only ways to enter the terminal states, so inventory reconciliation cannot be bypassed.
+- For invoice-backed items, `releasable = min(invoiceItem.reservedQty - outstandingReleased, quantity - releasedQty)`. Release must be `<= releasable` and writes audit-only `RELEASE`; it does not change `onHand` or `reserved`.
+- For standalone items, `releasable = quantity - releasedQty`. Release also requires `available >= q`, writes a standalone `RELEASE` (`onHand -= q`), and leaves `reserved` unchanged. This physically removes units that were never held by an invoice reservation.
 - `outstandingReleased = releasedQty - consumedQty - returnedQty - damagedQty`. Consume, return, and damage must each be `<= outstandingReleased`.
-- **Consume records actual installed quantities** on the installation item; it does not change stock counters. Partial installation records only actual quantities.
-- Return undamaged: `reserved -= q`, `invoiceItem.reservedQty -= q`, `returnedQty += q`, movement `RETURN`; then re-run allocation.
-- Damage: `onHand -= q`, `reserved -= q`, `invoiceItem.reservedQty -= q`, `damagedQty += q`, movement `DAMAGE` with reason; then re-run allocation. This is the separate damage adjustment.
-- **Completion applies the physical deductions.** It requires `outstandingReleased = 0`; for each consumed quantity it applies `onHand -= q`, `reserved -= q`, `invoiceItem.reservedQty -= q`, `invoiceItem.consumedQty += q`, writes `CONSUME`, sets `completedAt`, and creates one warranty per consumed line. Partial completion deducts only actual installed quantities.
-- **Cancellation** applies `CONSUME` deductions for recorded consumed quantities, returns remaining usable released/reserved quantities via `RETURN`, and sets `CANCELLED`. Consumed quantities are not returned; usable quantities increase availability (`ASM-02`).
+- **Consume records actual installed quantities** on the installation item; it does not change stock counters for either line type. Partial installation records only actual quantities.
+- Return undamaged (invoice-backed): `reserved -= q`, `invoiceItem.reservedQty -= q`, `returnedQty += q`, movement `RETURN`; then re-run allocation.
+- Return undamaged (standalone): `onHand += q`, `returnedQty += q`, movement `RETURN`; then re-run allocation so the restored availability can satisfy outstanding invoices.
+- Damage (invoice-backed): `onHand -= q`, `reserved -= q`, `invoiceItem.reservedQty -= q`, `damagedQty += q`, movement `DAMAGE` with reason; then re-run allocation. This is the separate damage adjustment.
+- Damage (standalone): the units were already removed from `onHand` at release. Increment `damagedQty += q` and write a `DAMAGE` movement with the reason; do not deduct `onHand` or `reserved` again.
+- **Completion applies physical deductions only for invoice-backed lines.** It requires `outstandingReleased = 0` and status `IN_PROGRESS`; for each invoice-backed consumed quantity it applies `onHand -= q`, `reserved -= q`, `invoiceItem.reservedQty -= q`, `invoiceItem.consumedQty += q`, and writes `CONSUME`. Standalone lines were already deducted at release, so completion only finalizes `consumedQty`. Completion sets `completedAt` and creates one warranty per consumed line. Partial completion deducts only actual installed quantities.
+- **Cancellation** applies `CONSUME` deductions for recorded consumed quantities on invoice-backed lines, returns remaining usable released quantities via `RETURN`, and sets `CANCELLED`. Standalone lines were already deducted at release; cancellation returns only unreconciled released units and leaves consumed quantities installed. Consumed quantities are not returned; usable quantities increase availability (`ASM-02`).
 
 ## 5. Warranties and alerts
 
@@ -63,7 +67,7 @@
 ## 6. Dashboard, activity, and pagination
 
 - Dashboard inventory value uses `unitCost`: `sum(unitCost * onHand)` (`ASM-04`).
-- Recent activity is an append-only `Activity` feed. It covers quotation creation/approval, invoice issuance/voiding, payment events when available, installation creation/status changes/completion/cancellation, and inventory receipts/reservations/releases/deductions/returns/adjustments.
+- Recent activity is an append-only `Activity` feed. It covers quotation creation/approval, invoice issuance/voiding, installation creation/status changes/completion/cancellation, and inventory receipts/reservations/releases/deductions/returns/adjustments.
 - Inventory movements remain the stock source of truth; activity rows are the user-facing feed and may summarize a movement.
-- `PAYMENT_RECORDED` is reserved because payments are outside the MVP (`BLK-01`). Do not add payment endpoints without a scope decision.
+- `PAYMENT_RECORDED` is reserved but unused because payments are outside the MVP (`BLK-01` resolved). Do not add payment endpoints or emit payment events without a new scope decision.
 - Paginated endpoints default to `page=1&limit=20`; `limit` must not exceed `100`.

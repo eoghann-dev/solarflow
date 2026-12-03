@@ -285,14 +285,28 @@ export function normalizeMovementInput(input) {
         reason,
         referenceType,
         referenceId,
+        // Standalone installation lines have no invoice reservation, so their
+        // release deducts on-hand stock and their return restores it. The flag
+        // only affects RELEASE, RETURN, and DAMAGE movements.
+        standalone: input.standalone === true || input.standalone === "true",
     };
 }
 
 /**
  * Compute the resulting stock buckets for a movement without writing
  * anything. This is the single source of truth for movement effects.
+ *
+ * `standalone` distinguishes invoice-less installation lines:
+ * - RELEASE deducts `onHand` instead of being audit-only;
+ * - RETURN restores `onHand` instead of releasing a reservation;
+ * - DAMAGE writes off already-released units, so neither bucket changes.
  */
-export function computeMovementCounters(product, type, quantity) {
+export function computeMovementCounters(
+    product,
+    type,
+    quantity,
+    { standalone = false } = {},
+) {
     let onHand = Number(product?.onHand ?? 0);
     let reserved = Number(product?.reserved ?? 0);
 
@@ -305,16 +319,31 @@ export function computeMovementCounters(product, type, quantity) {
             reserved += quantity;
             break;
         case "RELEASE":
-            // Audit-only: released units remain reserved until consumed,
-            // returned, or damaged.
+            // Invoice-backed release is audit-only: released units remain
+            // reserved until consumed, returned, or damaged. Standalone lines
+            // have no reservation, so release physically removes the units.
+            if (standalone) {
+                onHand -= quantity;
+            }
             break;
         case "CONSUME":
-        case "DAMAGE":
             onHand -= quantity;
             reserved -= quantity;
             break;
+        case "DAMAGE":
+            // Standalone damage is reported after release, when the units have
+            // already left on-hand stock. Only invoice-backed damage deducts.
+            if (!standalone) {
+                onHand -= quantity;
+                reserved -= quantity;
+            }
+            break;
         case "RETURN":
-            reserved -= quantity;
+            if (standalone) {
+                onHand += quantity;
+            } else {
+                reserved -= quantity;
+            }
             break;
         default:
             throw validationError(
@@ -391,12 +420,18 @@ export async function applyMovement(tx, input) {
 
     const counters = assertMovementResult(
         movement.type,
-        computeMovementCounters(product, movement.type, movement.quantity),
+        computeMovementCounters(product, movement.type, movement.quantity, {
+            standalone: movement.standalone,
+        }),
     );
 
-    // RELEASE is audit-only and does not touch the product buckets, so it
-    // must not take part in the optimistic counter update.
-    if (movement.type !== "RELEASE") {
+    // Some movements are audit-only for the counters (invoice-backed RELEASE
+    // and standalone DAMAGE). Skip the optimistic update when nothing changes.
+    const countersChanged =
+        counters.onHand !== Number(product.onHand ?? 0) ||
+        counters.reserved !== Number(product.reserved ?? 0);
+
+    if (countersChanged) {
         const updated = await tx.product.updateMany({
             where: {
                 id: product.id,

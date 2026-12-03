@@ -35,7 +35,7 @@ Use React Router (add dependency). Unauthenticated visits to protected routes re
 - **Inventory:** search/filter, stock-in and adjustment modals (reason required for adjustment), movement history per product.
 - **Quotation builder:** select customer, add products with quantity/price overrides, live totals, save draft, capture `customerApprovedAt` on approval, convert to invoice once. Show an expired badge and an extend-validity action when `validUntil < now`; disable approval/conversion until renewed.
 - **Invoice detail:** immutable banner, shortage warning, approve/void actions, PDF download. Disable void and explain why when active installations or unreconciled released stock exist.
-- **Installation detail:** create invoice-backed or standalone installations; status control; per-line release/consume/return/damage forms with client-side checks matching server rules; completion applies stock deductions; cancel returns usable quantities; generated warranty list. Standalone inventory actions remain disabled pending `BLK-02`.
+- **Installation detail:** create invoice-backed or standalone installations; status control; per-line release/consume/return/damage forms with client-side checks matching server rules; completion applies invoice-backed stock deductions and finalizes standalone consumption; cancel returns usable quantities; generated warranty list. Standalone release deducts `onHand` and return restores it, so the UI shows the same action forms for both line types without a blocked state.
 - **Warranties:** ACTIVE / EXPIRING_SOON / EXPIRED filters; edit start date and duration, see computed expiry.
 - **Dashboard:** real counts and alerts, unit-cost inventory value, and the recent-activity feed; never show invented sample figures.
 

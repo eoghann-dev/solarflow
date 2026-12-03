@@ -196,7 +196,7 @@ model InstallationItem {
   invoiceItemId  Int?          // null for standalone installations
   invoiceItem    InvoiceItem?  @relation(fields: [invoiceItemId], references: [id], onDelete: Restrict)
   quantity       Int           // planned quantity
-  releasedQty    Int           @default(0)
+  releasedQty    Int           @default(0) // invoice-backed: subset of reserved; standalone: physically removed from onHand
   consumedQty    Int           @default(0) // actual installed; finalized on completion/cancellation
   returnedQty    Int           @default(0)
   damagedQty     Int           @default(0)
@@ -243,6 +243,7 @@ model Warranty {
 - `installationItem.releasedQty >= consumedQty + returnedQty + damagedQty`.
 - `invoiceItem.reservedQty` is the source of truth for current line reservation; aggregates on it update in the same transaction as installation items.
 - `installationItem.invoiceItemId` is nullable for standalone installations; invoice-backed items must use the same product as their invoice item.
-- `installationItem.consumedQty` records actual installed quantities. `invoiceItem.consumedQty` and physical stock deductions are finalized on completion/cancellation, not when consume is recorded.
+- Standalone installation lines have no invoice reservation. Their `RELEASE` deducts `onHand`, `RETURN` restores `onHand`, `DAMAGE` writes off already-released units without a second deduction, and completion does not deduct `onHand` again.
+- `installationItem.consumedQty` records actual installed quantities. For invoice-backed lines, `invoiceItem.consumedQty` and physical stock deductions are finalized on completion/cancellation, not when consume is recorded. Standalone lines are deducted at release.
 - `Activity` rows are append-only and are never updated or deleted.
 - No hard delete of records referenced by documents or movements; return `409 CONFLICT` instead.
