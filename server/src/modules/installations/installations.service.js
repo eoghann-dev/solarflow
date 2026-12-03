@@ -835,8 +835,8 @@ export async function createInstallation(input) {
     });
 }
 
-function assertStatusTransition(currentStatus, nextStatus) {
-    if (currentStatus === nextStatus) return;
+export function validateStatusTransition(currentStatus, nextStatus) {
+    if (currentStatus === nextStatus) return nextStatus;
 
     if (!PATCHABLE_STATUSES.includes(currentStatus)) {
         throw invalidStateError(
@@ -857,6 +857,8 @@ function assertStatusTransition(currentStatus, nextStatus) {
             `Invalid status transition from ${currentStatus} to ${nextStatus}`,
         );
     }
+
+    return nextStatus;
 }
 
 export async function updateInstallation(id, input) {
@@ -877,7 +879,7 @@ export async function updateInstallation(id, input) {
             data.status !== undefined &&
             data.status !== existing.status
         ) {
-            assertStatusTransition(existing.status, data.status);
+            validateStatusTransition(existing.status, data.status);
         } else if (!PATCHABLE_STATUSES.includes(existing.status)) {
             throw invalidStateError(
                 "Completed or cancelled installations cannot be edited",
@@ -980,14 +982,28 @@ async function incrementInstallationItem(tx, item, data) {
 async function updateInvoiceItemReservation(
     tx,
     invoiceItem,
-    { reservedDelta = 0, consumedDelta = 0 },
+    {
+        reservedDelta = 0,
+        consumedDelta = 0,
+        returnedDelta = 0,
+        damagedDelta = 0,
+    },
 ) {
     const nextReserved =
         Number(invoiceItem.reservedQty ?? 0) + reservedDelta;
     const nextConsumed =
         Number(invoiceItem.consumedQty ?? 0) + consumedDelta;
+    const nextReturned =
+        Number(invoiceItem.returnedQty ?? 0) + returnedDelta;
+    const nextDamaged =
+        Number(invoiceItem.damagedQty ?? 0) + damagedDelta;
 
-    if (nextReserved < 0 || nextConsumed < 0) {
+    if (
+        nextReserved < 0 ||
+        nextConsumed < 0 ||
+        nextReturned < 0 ||
+        nextDamaged < 0
+    ) {
         throw conflictError();
     }
 
@@ -996,10 +1012,14 @@ async function updateInvoiceItemReservation(
             id: invoiceItem.id,
             reservedQty: Number(invoiceItem.reservedQty ?? 0),
             consumedQty: Number(invoiceItem.consumedQty ?? 0),
+            returnedQty: Number(invoiceItem.returnedQty ?? 0),
+            damagedQty: Number(invoiceItem.damagedQty ?? 0),
         },
         data: {
             reservedQty: nextReserved,
             consumedQty: nextConsumed,
+            returnedQty: nextReturned,
+            damagedQty: nextDamaged,
         },
     });
 
@@ -1179,6 +1199,7 @@ async function applyReturnOrDamage(
             if (!standalone) {
                 await updateInvoiceItemReservation(tx, item.invoiceItem, {
                     reservedDelta: -entry.quantity,
+                    returnedDelta: entry.quantity,
                 });
             }
 
@@ -1192,6 +1213,7 @@ async function applyReturnOrDamage(
             if (!standalone) {
                 await updateInvoiceItemReservation(tx, item.invoiceItem, {
                     reservedDelta: -entry.quantity,
+                    damagedDelta: entry.quantity,
                 });
                 productIds.add(item.productId);
             }
@@ -1423,6 +1445,10 @@ export async function cancelInstallation(id, input) {
             const consumed = Number(item.consumedQty ?? 0);
             const outstanding = computeOutstandingReleased(item);
 
+            let reservedDelta = 0;
+            let consumedDelta = 0;
+            let returnedDelta = 0;
+
             if (!standalone && consumed > 0) {
                 await applyMovement(tx, {
                     productId: item.productId,
@@ -1434,10 +1460,8 @@ export async function cancelInstallation(id, input) {
                     standalone: false,
                 });
 
-                await updateInvoiceItemReservation(tx, item.invoiceItem, {
-                    reservedDelta: -consumed,
-                    consumedDelta: consumed,
-                });
+                reservedDelta -= consumed;
+                consumedDelta += consumed;
 
                 deductions.push({
                     itemId: item.id,
@@ -1459,9 +1483,8 @@ export async function cancelInstallation(id, input) {
                 });
 
                 if (!standalone) {
-                    await updateInvoiceItemReservation(tx, item.invoiceItem, {
-                        reservedDelta: -outstanding,
-                    });
+                    reservedDelta -= outstanding;
+                    returnedDelta += outstanding;
                 }
 
                 await incrementInstallationItem(tx, item, {
@@ -1477,6 +1500,17 @@ export async function cancelInstallation(id, input) {
                 });
 
                 productIds.add(item.productId);
+            }
+
+            // Apply the invoice-item aggregate changes in one guarded update.
+            // Updating the same row twice would break the optimistic guard
+            // because the second write would compare against stale counters.
+            if (!standalone && (consumed > 0 || outstanding > 0)) {
+                await updateInvoiceItemReservation(tx, item.invoiceItem, {
+                    reservedDelta,
+                    consumedDelta,
+                    returnedDelta,
+                });
             }
         }
 
