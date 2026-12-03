@@ -416,6 +416,22 @@ describe("installation creation and status workflow", () => {
             .patch("/api/installations/1")
             .send({ status: "SCHEDULED" })
             .expect(401);
+        await request(app)
+            .post("/api/installations/1/release")
+            .send({ items: [{ itemId: 1, quantity: 1 }] })
+            .expect(401);
+        await request(app)
+            .post("/api/installations/1/consume")
+            .send({ items: [{ itemId: 1, quantity: 1 }] })
+            .expect(401);
+        await request(app)
+            .post("/api/installations/1/return")
+            .send({ items: [{ itemId: 1, quantity: 1 }] })
+            .expect(401);
+        await request(app)
+            .post("/api/installations/1/damage")
+            .send({ items: [{ itemId: 1, quantity: 1, reason: "Broken" }] })
+            .expect(401);
     });
 });
 
@@ -845,5 +861,317 @@ describe("standalone installation stock lifecycle", () => {
         });
 
         expect(await prisma.warranty.count()).toBe(0);
+    });
+});
+
+// T29: release, consume, return, and damage. These cases focus on the
+// acceptance criteria that are not already exercised by the lifecycle tests
+// above: the return endpoint for both line types, re-running allocation,
+// over-quantity rejection with transaction rollback, and damage validation.
+describe("installation stock action guards and ledger evidence", () => {
+    it("returns invoice-backed units, releases the reservation, and re-runs allocation", async () => {
+        const customer = await createCustomer();
+        const panel = await createProduct({ onHand: 3 });
+
+        const invoice = await createApprovedInvoice(customer.id, [
+            { productId: panel.id, quantity: 3 },
+        ]);
+
+        const installation = await createInstallation({
+            customerId: customer.id,
+            invoiceId: invoice.id,
+            items: [
+                { invoiceItemId: invoice.items[0].id, quantity: 3 },
+            ],
+        });
+
+        await moveToInProgress(installation.id);
+
+        await postAction(installation.id, "release", {
+            items: [{ itemId: installation.items[0].id, quantity: 3 }],
+        }).expect(200);
+
+        await postAction(installation.id, "consume", {
+            items: [{ itemId: installation.items[0].id, quantity: 1 }],
+        }).expect(200);
+
+        expect(
+            await prisma.activity.count({
+                where: { type: "INVENTORY_RELEASE", entityId: installation.id },
+            }),
+        ).toBe(1);
+        expect(
+            await prisma.activity.count({
+                where: {
+                    type: "INVENTORY_DEDUCTION",
+                    entityId: installation.id,
+                },
+            }),
+        ).toBe(1);
+
+        const reservesBefore = await prisma.inventoryMovement.count({
+            where: {
+                type: "RESERVE",
+                referenceType: "INVOICE",
+                referenceId: invoice.id,
+            },
+        });
+
+        const returned = await postAction(installation.id, "return", {
+            items: [{ itemId: installation.items[0].id, quantity: 1 }],
+        });
+
+        expect(returned.status).toBe(200);
+        expect(returned.body.items[0]).toMatchObject({
+            releasedQty: 3,
+            consumedQty: 1,
+            returnedQty: 1,
+            outstandingReleased: 1,
+        });
+
+        // The returned unit is released from the reservation and then the
+        // allocator immediately reserves it again for the still-approved
+        // invoice, so the physical and reserved counters stay committed.
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 3,
+            reserved: 3,
+        });
+
+        const invoiceAfterReturn = await agent.get(
+            `/api/invoices/${invoice.id}`,
+        );
+        expect(invoiceAfterReturn.body.items[0]).toMatchObject({
+            reservedQty: 3,
+            consumedQty: 0,
+            returnedQty: 1,
+            remainingDemand: 0,
+        });
+
+        const returnMovement = await prisma.inventoryMovement.findFirst({
+            where: {
+                type: "RETURN",
+                referenceType: "INSTALLATION",
+                referenceId: installation.id,
+            },
+        });
+        expect(returnMovement).toMatchObject({
+            productId: panel.id,
+            quantity: 1,
+        });
+        expect(returnMovement.reason).toContain("Returned undamaged");
+
+        expect(
+            await prisma.inventoryMovement.count({
+                where: {
+                    type: "RESERVE",
+                    referenceType: "INVOICE",
+                    referenceId: invoice.id,
+                },
+            }),
+        ).toBe(reservesBefore + 1);
+
+        expect(
+            await prisma.activity.count({
+                where: { type: "INVENTORY_RETURN", entityId: installation.id },
+            }),
+        ).toBe(1);
+    });
+
+    it("restores standalone on-hand stock on return and reallocates it", async () => {
+        const customer = await createCustomer();
+        const panel = await createProduct({ onHand: 5 });
+
+        const installation = await createInstallation({
+            customerId: customer.id,
+            items: [{ productId: panel.id, quantity: 3 }],
+        });
+
+        await moveToInProgress(installation.id);
+
+        await postAction(installation.id, "release", {
+            items: [{ itemId: installation.items[0].id, quantity: 3 }],
+        }).expect(200);
+
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 2,
+            reserved: 0,
+        });
+
+        // Approved demand appears while only two units are available, so the
+        // invoice is partially reserved before the return.
+        const invoice = await createApprovedInvoice(customer.id, [
+            { productId: panel.id, quantity: 3 },
+        ]);
+
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 2,
+            reserved: 2,
+        });
+
+        const reservesBefore = await prisma.inventoryMovement.count({
+            where: {
+                type: "RESERVE",
+                referenceType: "INVOICE",
+                referenceId: invoice.id,
+            },
+        });
+
+        const returned = await postAction(installation.id, "return", {
+            items: [{ itemId: installation.items[0].id, quantity: 1 }],
+        });
+
+        expect(returned.status).toBe(200);
+        expect(returned.body.items[0]).toMatchObject({
+            releasedQty: 3,
+            consumedQty: 0,
+            returnedQty: 1,
+            outstandingReleased: 2,
+        });
+
+        // Standalone return restores on-hand stock and the allocator assigns the
+        // restored unit to the outstanding invoice demand.
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 3,
+            reserved: 3,
+        });
+
+        const invoiceAfterReturn = await agent.get(
+            `/api/invoices/${invoice.id}`,
+        );
+        expect(invoiceAfterReturn.body.items[0]).toMatchObject({
+            reservedQty: 3,
+            consumedQty: 0,
+            returnedQty: 0,
+            remainingDemand: 0,
+        });
+
+        expect(
+            await prisma.inventoryMovement.count({
+                where: {
+                    type: "RESERVE",
+                    referenceType: "INVOICE",
+                    referenceId: invoice.id,
+                },
+            }),
+        ).toBe(reservesBefore + 1);
+
+        expect(
+            await prisma.inventoryMovement.count({
+                where: {
+                    type: "RETURN",
+                    referenceType: "INSTALLATION",
+                    referenceId: installation.id,
+                },
+            }),
+        ).toBe(1);
+    });
+
+    it("rejects over-quantity actions and rolls back a partial batch", async () => {
+        const customer = await createCustomer();
+        const panel = await createProduct({
+            name: "Panel",
+            sku: "PANEL-GUARD",
+            onHand: 5,
+        });
+        const inverter = await createProduct({
+            name: "Inverter",
+            sku: "INVERTER-GUARD",
+            onHand: 5,
+        });
+
+        const installation = await createInstallation({
+            customerId: customer.id,
+            items: [
+                { productId: panel.id, quantity: 2 },
+                { productId: inverter.id, quantity: 2 },
+            ],
+        });
+
+        await moveToInProgress(installation.id);
+
+        await postAction(installation.id, "release", {
+            items: [
+                { itemId: installation.items[0].id, quantity: 2 },
+                { itemId: installation.items[1].id, quantity: 2 },
+            ],
+        }).expect(200);
+
+        const [panelItem, inverterItem] = installation.items;
+        const movementsBefore = await prisma.inventoryMovement.count();
+
+        // The first line is valid, the second exceeds the outstanding released
+        // quantity. The whole batch must roll back.
+        const overReturn = await postAction(installation.id, "return", {
+            items: [
+                { itemId: panelItem.id, quantity: 1 },
+                { itemId: inverterItem.id, quantity: 3 },
+            ],
+        });
+        expect(overReturn.status).toBe(409);
+        expect(overReturn.body.error.code).toBe("INVALID_STATE");
+
+        expect(await prisma.inventoryMovement.count()).toBe(movementsBefore);
+        expect(
+            await prisma.inventoryMovement.count({
+                where: {
+                    type: "RETURN",
+                    referenceType: "INSTALLATION",
+                    referenceId: installation.id,
+                },
+            }),
+        ).toBe(0);
+
+        const afterRollback = await getInstallation(installation.id);
+        expect(afterRollback.items[0]).toMatchObject({
+            releasedQty: 2,
+            returnedQty: 0,
+        });
+        expect(afterRollback.items[1]).toMatchObject({
+            releasedQty: 2,
+            returnedQty: 0,
+        });
+        expect(await storedProduct(panel.id)).toMatchObject({ onHand: 3 });
+        expect(await storedProduct(inverter.id)).toMatchObject({ onHand: 3 });
+
+        expect(
+            (
+                await postAction(installation.id, "damage", {
+                    items: [
+                        {
+                            itemId: panelItem.id,
+                            quantity: 3,
+                            reason: "Too many",
+                        },
+                    ],
+                })
+            ).status,
+        ).toBe(409);
+
+        expect(
+            (
+                await postAction(installation.id, "consume", {
+                    items: [{ itemId: panelItem.id, quantity: 3 }],
+                })
+            ).status,
+        ).toBe(409);
+
+        const missingReason = await postAction(installation.id, "damage", {
+            items: [{ itemId: panelItem.id, quantity: 1 }],
+        });
+        expect(missingReason.status).toBe(400);
+        expect(missingReason.body.error.code).toBe("VALIDATION_ERROR");
+
+        // Rejected actions leave the ledger and counters untouched.
+        expect(await prisma.inventoryMovement.count()).toBe(movementsBefore);
+        expect(
+            await prisma.inventoryMovement.count({
+                where: {
+                    type: "DAMAGE",
+                    referenceType: "INSTALLATION",
+                    referenceId: installation.id,
+                },
+            }),
+        ).toBe(0);
+        expect(await storedProduct(panel.id)).toMatchObject({ onHand: 3 });
     });
 });
