@@ -28,7 +28,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M5 — Invoices** — complete (T23–T27 complete).
 
-**M6 — Installations** — in progress (T28–T31 complete; T32 end-to-end verification remains).
+**M6 — Installations** — complete (T28–T32 complete).
 
 ## Current development status
 
@@ -55,7 +55,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T21` is complete: the quotation pages are live against `/api/quotations`, with search/status filters, 20-row pagination, a customer/product builder with quantity and price overrides plus live totals, draft editing, approve/reject actions, validity extension, snapshot-based detail rendering, expired badges, and PDF download. RTL tests and a headless-Chrome smoke test pass.
 - `T22` is complete: the quotation slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and the activity events all passed. Evidence is in `docs/verification/T22-quotations.md`.
 - `T23` is complete: approved quotations convert into immutable `PENDING` invoices with `INV-YYYY-0001` numbers, copied item snapshots, and an `INVOICE_ISSUED` activity event. Authenticated `GET /api/invoices` and `GET /api/invoices/:id` expose items, reservation aggregates, and computed `hasShortage`; no update or delete endpoints exist.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are live and `T31` is recorded as complete. The dashboard summary begins with `T37`.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are live and `T31` and `T32` are recorded as complete. The dashboard summary begins with `T37`.
 - `T24` is complete: `POST /api/invoices/:id/approve` transitions `PENDING → APPROVED`, sets `approvedAt`, and runs FIFO reservation in the same transaction; partial reservations yield `hasShortage`. `POST /api/invoices/:id/void` requires a reason, blocks active installations and unreconciled released stock with `409 INVALID_STATE`, releases only remaining `reservedQty` through `RETURN` movements, re-runs allocation for freed stock, preserves consumed/returned/damaged history, and records `INVOICE_VOIDED`.
 - `T25` is complete: `pdfService.renderInvoice` renders PDFKit invoices from stored item snapshots and document metadata, and authenticated `GET /api/invoices/:id/pdf` returns an `application/pdf` attachment named after the `INV-YYYY-0001` number. The PDF shows the invoice number, customer, status and dates, item snapshots, prices, and totals; generation failures are reported as `PDF_ERROR`, and no live product data is queried.
 - `T26` is complete: the invoice list and detail pages are live against `/api/invoices`, with customer/status/shortage filters, 20-row pagination, an immutable read-only detail view, shortage warnings, reservation progress, confirm-before-approve, confirm-and-reason voiding, and PDF download. The detail API now also returns `canVoid` and `voidBlockers` so the UI can disable void and explain active-installation or unreconciled-released-stock blockers.
@@ -63,8 +63,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T28` is complete: the installation module provides authenticated create/list/get/update, invoice-backed and standalone planned lines, forward-only status transitions, `INS-0001` numbering with an advisory lock, and `INSTALLATION_CREATED`/`INSTALLATION_STATUS_CHANGED` activity events. Unit and disposable-PostgreSQL E2E coverage pass.
 - `T29` is complete: authenticated release/consume/return/damage endpoints implement the documented line-type effects, quantity guards, ledger movements, activity events, and post-return/damage reallocation. Invoice-backed release is audit-only; standalone release deducts `onHand`; consume records actuals; invoice-backed return releases the reservation and re-runs allocation; standalone return restores `onHand` and re-runs allocation; invoice-backed damage deducts `onHand`/`reserved` and requires a reason; standalone damage writes off already-released units without a second deduction. Unit and disposable-PostgreSQL E2E coverage pass.
 - `T30` is complete: installation completion requires `IN_PROGRESS` and zero outstanding released stock, applies invoice-backed `CONSUME` deductions for actual installed quantities, sets `completedAt`, and creates one default-duration warranty per consumed line; cancellation deducts recorded consumption, returns usable released units, re-runs allocation, and records activity. Unit and disposable-PostgreSQL E2E coverage pass.
-- The repository also already contains `T32` end-to-end coverage from prior commits; that ticket remains unrecorded until its own acceptance checks are completed.
-- Next ticket: `T32` (installation end-to-end verification); M6 is in progress.
+- `T32` is complete: the installation slice was verified end to end against real PostgreSQL through the committed `server/tests/installations.e2e.test.js` workflow and an 18-check headless-Chrome run of the live UI. Approved-invoice creation, status transitions, audit-only release, partial consumption, return with reallocation, reasoned damage, completion with consumption deductions and warranty creation, cancellation with usable-unit return, and the ledger/activity/counter evidence all passed. Evidence is in `docs/verification/T32-installations.md`.
+- Next ticket: `T33` (warranty query, update, and status API); M6 is complete and M7 has not started.
 
 ## Status legend
 
@@ -688,7 +688,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The disposable PostgreSQL cluster was stopped and removed after verification; the development database was not touched.
 
 **Notes / decisions:**
-- T28 was implemented together with the downstream installation work in earlier commits; this entry records the verified T28 scope only. T31–T32 remain unrecorded in the ledger until their own acceptance checks are completed.
+- T28 was implemented together with the downstream installation work in earlier commits; this entry records the verified T28 scope only. T31 and T32 were later verified and recorded in their own entries.
 - Invoice-backed creation requires the invoice's customer to match and rejects `VOID` invoices; it does not require the invoice to be approved, matching the API contract's only stated status restriction.
 - `PATCH` is the only status-mutating route up to `IN_PROGRESS`; completion and cancellation remain dedicated endpoints so inventory reconciliation cannot be bypassed.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
@@ -755,8 +755,29 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The UI consumes the server's item-level `outstandingReleased`, `releasable`, `isStandalone`, and product `onHand`/`available` fields directly; it does not recompute inventory effects.
 - Release maxima use `releasable`; consume/return/damage maxima use `outstandingReleased`, matching the API contract. Completion is enabled only for `IN_PROGRESS` installations with zero outstanding released units.
 - Invoice-backed creation uses each invoice item's quantity as the planned maximum; customer matching and non-void enforcement remain server-side.
-- The browser smoke test used a stub API because no PostgreSQL service is available in this environment; the RTL suite and build cover the same UI paths. Real database verification remains `T32`.
+- The browser smoke test used a stub API because no PostgreSQL service is available in this environment; the RTL suite and build cover the same UI paths. Real database verification was completed later in `T32`.
 - No server code, schema, migration, or specification file was modified; no new blockers or ambiguities were introduced.
+
+### T32 — Installation end-to-end verification
+
+**Completed:** 2026-12-03
+
+**Verification:**
+- The committed `server/tests/installations.e2e.test.js` already contained the T32 acceptance workflow from prior commits; this entry records its verified completion. No application code changes were required.
+- `npx vitest run tests/installations.e2e.test.js` passed 14 tests against a disposable embedded PostgreSQL 19 instance on `127.0.0.1:55432`.
+- The T32 block creates and approves a quotation, converts and approves the invoice, creates an invoice-backed installation from it, advances `PENDING → SCHEDULED → IN_PROGRESS`, releases four units (audit-only), verifies completion is blocked with outstanding released stock, partially consumes two units without deducting stock, returns one unit with reservation release and reallocation, damages one unit with a reason, and completes with only the consumed quantities deducted plus a 12-month warranty for quantity `2`.
+- The same block verifies the invoice retains `consumedQty=2`, `returnedQty=1`, `damagedQty=1`, and `remainingDemand=0`; the ledger records `RELEASE`, `RETURN`, `DAMAGE`, and completion `CONSUME`; and the counters, activity events, and warranty row match.
+- A second workflow releases and partially consumes an installation, then cancels it; the test verifies `onHand` decreases only by the two consumed units, two usable units are returned through `RETURN`, allocation re-runs, no warranty is created, and the status/activity are recorded.
+- `server`: `npm run lint` passed; `npm test` passed (30 files, 565 tests) against the disposable PostgreSQL instance.
+- `client`: `npm run lint` passed; `npm test` passed (12 files, 77 tests); `npm run build` passed (`395.61 kB` JS, `27.54 kB` CSS).
+- An 18-check headless-Chrome 158 smoke test ran the live Vite client through the `/api` proxy against the real Express API and PostgreSQL. It covered login, approved-invoice creation, detail rendering, the disabled completion guard, status transitions, audit-only release, the outstanding-stock guard, partial consume, return, damage, completion with deduction and warranty, invoice history, ledger evidence, cancellation with usable-unit return, responsive layout at 1440px/600px, and no runtime exceptions.
+- The disposable database (`solarflow_t32_ui`), embedded PostgreSQL instance, API process, Vite process, and browser profile were stopped and removed after verification. Full evidence and the acceptance checklist mapping are in `docs/verification/T32-installations.md`.
+
+**Notes / decisions:**
+- The browser smoke test used the real UI for the installation workflow and the authenticated API only to seed the customer, product, approved quotation, and approved invoice.
+- Invoice-backed return follows the documented demand formula: the reservation is released and then reallocated to the same still-approved invoice, so the net `reserved` counter can remain unchanged while the `RETURN` movement and returned quantity are still recorded. This matches the T29 observation.
+- Embedded PostgreSQL was used because Docker Desktop and a native PostgreSQL service were unavailable in this environment; it was confined to `127.0.0.1:55432` and removed afterwards.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
 ## In-progress tickets
 
@@ -827,7 +848,7 @@ None.
 | T29 | Release, consume, return, and damage API | `[x]` |
 | T30 | Installation completion and warranty creation | `[x]` |
 | T31 | Installation frontend | `[x]` |
-| T32 | Installation end-to-end verification | `[ ]` |
+| T32 | Installation end-to-end verification | `[x]` |
 
 ### M7 — Warranties
 
@@ -915,12 +936,12 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T31` are complete; M1, M2, M3, M4, and M5 are closed. Start with `T32` (installation end-to-end verification); M6 is in progress. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T32` are complete; M1, M2, M3, M4, M5, and M6 are closed. Start with `T33` (warranty query, update, and status API); M7 is not started. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are live and `T31` is recorded as complete. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26`/`T27` provide and verify the live invoice list/detail flow end to end.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are live and `T31` and `T32` are recorded as complete. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26`/`T27` provide and verify the live invoice list/detail flow end to end.
 11. `BLK-01` and `BLK-02` are resolved: payments remain out of scope, and standalone installation inventory actions follow the documented release/return/consume/damage rules.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -960,3 +981,4 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 | 2026-12-03 | Completed `T29`: verified the existing release/consume/return/damage API implementation for invoice-backed and standalone lines, including audit-only versus physical release, consume actuals, reservation release and reallocation, standalone `onHand` restoration, reasoned damage without double deduction, over-quantity `409` guards, transaction rollback, and activity/ledger evidence. Added three focused E2E cases and auth coverage for all four action routes; no application code changes were required. Server lint and all 561 tests pass. M6 is in progress; T30 is next. |
 | 2026-12-03 | Completed `T30`: verified the existing completion/cancellation and warranty-creation implementation. Completion requires `IN_PROGRESS` and zero outstanding released stock, applies invoice-backed `CONSUME` deductions, sets `completedAt`, and creates one default-duration warranty per consumed line; cancellation deducts recorded consumption, returns usable released units, re-runs allocation, and records activity. Added two E2E cases (multi-line warranty creation and completion guards) plus auth coverage for complete/cancel; no application code changes were required. Server lint and all 563 tests pass. M6 is in progress; T31 is next. |
 | 2026-12-03 | Completed `T31`: verified the installation frontend (list/detail, filters, creation, workflow controls, stock actions, completion/cancellation, warranties) against the acceptance criteria. Fixed the schedule/notes edit validator so it no longer reuses create-form item checks, and hardened the completion guard to derive outstanding stock from line progress. Added RTL coverage for invoice-backed creation and editing, the item-derived completion guard, and existing action flows. Client lint and all 77 tests pass and the production build succeeds; a 23-check headless-Chrome smoke test against a contract-faithful stub API passed. M6 is in progress; T32 is next. |
+| 2026-12-03 | Completed `T32`: verified the existing installation E2E coverage (`server/tests/installations.e2e.test.js`, 14 tests) against a disposable embedded PostgreSQL 19 instance, covering approved-invoice creation, status transitions, audit-only release, partial consumption, return with reallocation, reasoned damage, completion with consumption deductions and warranty creation, cancellation with usable-unit return, and ledger/activity/counter evidence. An 18-check headless-Chrome smoke test ran the live UI against the real API and database. Server lint and all 565 tests pass; client lint, all 77 tests, and the production build pass. Added `docs/verification/T32-installations.md` and closed M6; T33 is next. |
