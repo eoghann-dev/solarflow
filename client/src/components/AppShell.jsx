@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { useAuth } from '../app/useAuth.js'
+import WarrantyAlertsIndicator from './WarrantyAlertsIndicator.jsx'
 
 const navigation = [
   { label: 'Dashboard', icon: '⌂', to: '/' },
@@ -104,9 +105,7 @@ export default function AppShell() {
             <strong>{section}</strong>
           </div>
           <div className="topbar-actions">
-            <button className="icon-button" aria-label="Alerts" type="button">
-              <span aria-hidden="true">♢</span>
-            </button>
+            <WarrantyAlertsIndicator />
             <div className="user-menu">
               <button
                 aria-expanded={menuOpen}

@@ -30,7 +30,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M6 — Installations** — complete (T28–T32 complete).
 
-**M7 — Warranties** — in progress (T33 complete).
+**M7 — Warranties** — in progress (T33–T34 complete).
 
 ## Current development status
 
@@ -57,7 +57,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T21` is complete: the quotation pages are live against `/api/quotations`, with search/status filters, 20-row pagination, a customer/product builder with quantity and price overrides plus live totals, draft editing, approve/reject actions, validity extension, snapshot-based detail rendering, expired badges, and PDF download. RTL tests and a headless-Chrome smoke test pass.
 - `T22` is complete: the quotation slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and the activity events all passed. Evidence is in `docs/verification/T22-quotations.md`.
 - `T23` is complete: approved quotations convert into immutable `PENDING` invoices with `INV-YYYY-0001` numbers, copied item snapshots, and an `INVOICE_ISSUED` activity event. Authenticated `GET /api/invoices` and `GET /api/invoices/:id` expose items, reservation aggregates, and computed `hasShortage`; no update or delete endpoints exist.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are live and `T31` and `T32` are recorded as complete. The dashboard summary begins with `T37`.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, quotations, invoices, installations, and warranties are live against the API; only the dashboard remains a placeholder until its module lands. The installation pages are live and `T31` and `T32` are recorded as complete; the warranty page is live and `T34` is recorded as complete. The dashboard summary begins with `T37`.
 - `T24` is complete: `POST /api/invoices/:id/approve` transitions `PENDING → APPROVED`, sets `approvedAt`, and runs FIFO reservation in the same transaction; partial reservations yield `hasShortage`. `POST /api/invoices/:id/void` requires a reason, blocks active installations and unreconciled released stock with `409 INVALID_STATE`, releases only remaining `reservedQty` through `RETURN` movements, re-runs allocation for freed stock, preserves consumed/returned/damaged history, and records `INVOICE_VOIDED`.
 - `T25` is complete: `pdfService.renderInvoice` renders PDFKit invoices from stored item snapshots and document metadata, and authenticated `GET /api/invoices/:id/pdf` returns an `application/pdf` attachment named after the `INV-YYYY-0001` number. The PDF shows the invoice number, customer, status and dates, item snapshots, prices, and totals; generation failures are reported as `PDF_ERROR`, and no live product data is queried.
 - `T26` is complete: the invoice list and detail pages are live against `/api/invoices`, with customer/status/shortage filters, 20-row pagination, an immutable read-only detail view, shortage warnings, reservation progress, confirm-before-approve, confirm-and-reason voiding, and PDF download. The detail API now also returns `canVoid` and `voidBlockers` so the UI can disable void and explain active-installation or unreconciled-released-stock blockers.
@@ -67,7 +67,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T30` is complete: installation completion requires `IN_PROGRESS` and zero outstanding released stock, applies invoice-backed `CONSUME` deductions for actual installed quantities, sets `completedAt`, and creates one default-duration warranty per consumed line; cancellation deducts recorded consumption, returns usable released units, re-runs allocation, and records activity. Unit and disposable-PostgreSQL E2E coverage pass.
 - `T32` is complete: the installation slice was verified end to end against real PostgreSQL through the committed `server/tests/installations.e2e.test.js` workflow and an 18-check headless-Chrome run of the live UI. Approved-invoice creation, status transitions, audit-only release, partial consumption, return with reallocation, reasoned damage, completion with consumption deductions and warranty creation, cancellation with usable-unit return, and the ledger/activity/counter evidence all passed. Evidence is in `docs/verification/T32-installations.md`.
 - `T33` is complete: the warranty API provides authenticated list/get/patch plus `GET /api/alerts/warranties`. Lists support computed `ACTIVE`/`EXPIRING_SOON`/`EXPIRED` status filters, `productId`/`customerId` filters, and 20/100 pagination; detail includes product and installation/customer context; patches update start date, duration, serial number, and notes and recompute `expiresAt` with calendar-month clamping; alerts return only expiring/expired warranties, soonest expiry first. Status uses `WARRANTY_ALERT_DAYS` (default 30). Unit and disposable-PostgreSQL Supertest coverage pass.
-- Next ticket: `T34` (warranty frontend and alerts); M7 is in progress.
+- `T34` is complete: the warranty page is live against `/api/warranties` and `/api/alerts/warranties`, with status filtering, 20-row pagination, computed expiry/status badges, an edit modal for start date/duration/serial/notes, and loading/empty/error/success states. A topbar alert indicator loads the API alert total, shows a count badge, and links to `/warranties?alerts=1`. RTL tests cover filters, edit validation, alert mode, and the indicator; the headless-Chrome expiry-override check passed 16/16.
+- Next ticket: `T35` (warranty end-to-end verification); M7 is in progress.
 
 ## Status legend
 
@@ -805,6 +806,33 @@ SolarFlow is an admin-only business management system for a solar installation b
 - Alert-window parsing falls back to 30 for missing or invalid `WARRANTY_ALERT_DAYS` values instead of failing startup; `.env.example` already documents the variable.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T34 — Warranty frontend and alerts
+
+**Completed:** 2026-12-04
+
+**Verification:**
+- Added `client/src/services/warranties.js` with `listWarranties`, `getWarranty`, `updateWarranty`, and `listWarrantyAlerts`, all built on `services/api.js` and the shared `buildQueryString` helper. No component calls `fetch` directly or hardcodes an API host.
+- Added `client/src/lib/warrantyForm.js` with the `ACTIVE`/`EXPIRING_SOON`/`EXPIRED` labels and badge tones, UTC-safe date and date-time formatting, date-input conversion, the update-form validator (required valid start date, integer duration `0–1200`, serial `≤200`, notes `≤2000`), and the PATCH payload builder. Limits mirror the server contract.
+- Replaced the `WarrantiesPage` placeholder with a live list: status filter, 20-row server pagination, product/customer/installation context, quantity, serial number, start date, duration, computed expiry, status badges, and edit actions. Loading, empty (unfiltered, filtered, and no-alert variants), error-with-retry, and success states are implemented.
+- Added `WarrantyEditModal` for start date, duration, serial number, and notes. It is prefilled from the warranty, shows the product and current expiry, blocks invalid values before calling the API, surfaces server errors, and reports the recomputed expiry after saving.
+- Editing a warranty updates the row in place when it still matches the active status or alert filter, and removes it from the current page (adjusting the total) when the recomputed status no longer matches.
+- Added `WarrantyAlertsIndicator` to the topbar, replacing the inert alerts button. It loads `GET /api/alerts/warranties?limit=1`, shows the API total as a badge (capped at `99+`), links to `/warranties?alerts=1`, and degrades to a plain alerts link if the request fails.
+- The warranty page honors `?alerts=1` through `useSearchParams`: it switches to the alerts endpoint, shows an alert banner, hides the status filter, and offers a link back to the full list.
+- Added `client/src/styles/warranties.css` for the topbar badge, alert banner/chip, status filter, table, modal summary, and responsive behavior, imported from `styles/index.css`.
+- `client/src/pages/WarrantiesPage.test.jsx` adds 7 RTL tests covering list context and computed badges, the status filter request, alert mode and return to the full list, expiry recomputation with success feedback, invalid-duration blocking, the empty state, and error retry. `client/src/components/WarrantyAlertsIndicator.test.jsx` adds 3 tests for the count/link, zero-count badge, and failure fallback.
+- `client`: `npm test` passed (14 files, 87 tests); `npm run lint` passed; `npm run build` passed (`407.01 kB` JS, `29.18 kB` CSS).
+- A 16-check headless-Chrome manual check ran the Vite dev server against a contract-faithful stub API: the seeded list rendered three warranties with `Active`/`Expiring soon`/`Expired` badges; the topbar badge showed the API total `2` and linked to `/warranties?alerts=1`; the status filter narrowed the list to `EXPIRED`; editing warranty 1 from start `2026-01-01`/24 months to `2026-11-01`/1 month updated the row and success message to `Dec 1, 2026`, recomputed the badge to `Expired`, and the alert view then listed all three alert warranties. No page-level horizontal overflow at 1440 px or 600 px, and no uncaught browser exceptions.
+
+**Notes / decisions:**
+- The API-computed `status`, `expiresAt`, and context fields are rendered directly; the client does not recompute alert status with a different rule. After a save, the row and success message use the PATCH response.
+- The topbar indicator fetches once on mount rather than polling. The count reflects the alert state at page load; a full page reload picks up later changes. This keeps the shell lightweight and leaves live dashboard alerts to `T37`/`T38`.
+- The list exposes the status filter required by the frontend spec. The API's `productId`/`customerId` filters are not surfaced yet; they remain available for dashboard drill-downs.
+- Date-only warranty values are formatted in UTC so a start/expiry date does not shift for users west of UTC; the edit form submits the chosen calendar date as UTC midnight.
+- Editing sends all four editable fields, matching the PATCH contract. Clearing serial number or notes sends `null`, which the server stores as `null`.
+- The browser check used a contract-faithful stub because no PostgreSQL service is available in this environment; real-database verification of creation, overrides, and alerts is the explicit scope of `T35`.
+- Lint used the pre-existing root ESLint resolution workaround (temporarily exposing `client/node_modules` at the repository root, then removing it). This is not introduced by `T34`.
+- No server code, schema, migration, or specification file was modified; no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -881,7 +909,7 @@ None.
 | ID | Title | Status |
 |---|---|---|
 | T33 | Warranty query, update, and status API | `[x]` |
-| T34 | Warranty frontend and alerts | `[ ]` |
+| T34 | Warranty frontend and alerts | `[x]` |
 | T35 | Warranty end-to-end verification | `[ ]` |
 
 ### M8 — Dashboard & Alerts
@@ -962,12 +990,12 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T33` are complete; M1, M2, M3, M4, M5, and M6 are closed, and M7 is in progress. Start with `T34` (warranty frontend and alerts); the T33 API is live at `/api/warranties` and `/api/alerts/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T34` are complete; M1, M2, M3, M4, M5, and M6 are closed, and M7 is in progress. Start with `T35` (warranty end-to-end verification); the T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34 client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are live and `T31` and `T32` are recorded as complete. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26`/`T27` provide and verify the live invoice list/detail flow end to end.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, invoices, installations, and warranties are live against the API; only the dashboard remains a placeholder until its module lands. The installation pages are live and `T31` and `T32` are recorded as complete; the warranty page is live and `T34` is recorded as complete. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26`/`T27` provide and verify the live invoice list/detail flow end to end.
 11. `BLK-01` and `BLK-02` are resolved: payments remain out of scope, and standalone installation inventory actions follow the documented release/return/consume/damage rules.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -1009,3 +1037,4 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 | 2026-12-03 | Completed `T31`: verified the installation frontend (list/detail, filters, creation, workflow controls, stock actions, completion/cancellation, warranties) against the acceptance criteria. Fixed the schedule/notes edit validator so it no longer reuses create-form item checks, and hardened the completion guard to derive outstanding stock from line progress. Added RTL coverage for invoice-backed creation and editing, the item-derived completion guard, and existing action flows. Client lint and all 77 tests pass and the production build succeeds; a 23-check headless-Chrome smoke test against a contract-faithful stub API passed. M6 is in progress; T32 is next. |
 | 2026-12-03 | Completed `T32`: verified the existing installation E2E coverage (`server/tests/installations.e2e.test.js`, 14 tests) against a disposable embedded PostgreSQL 19 instance, covering approved-invoice creation, status transitions, audit-only release, partial consumption, return with reallocation, reasoned damage, completion with consumption deductions and warranty creation, cancellation with usable-unit return, and ledger/activity/counter evidence. An 18-check headless-Chrome smoke test ran the live UI against the real API and database. Server lint and all 565 tests pass; client lint, all 77 tests, and the production build pass. Added `docs/verification/T32-installations.md` and closed M6; T33 is next. |
 | 2026-12-03 | Completed `T33`: added the authenticated warranty list/get/patch API and the `GET /api/alerts/warranties` alert endpoint. Lists support computed status, product, and customer filters with 20/100 pagination; details include product and installation/customer context; patches recompute `expiresAt` from start date and duration with calendar-month clamping; status is computed from `expiresAt` and `WARRANTY_ALERT_DAYS` (default 30). Added 28 unit and 20 disposable-PostgreSQL Supertest tests. Server lint and all 613 tests pass; client lint passes. M7 is in progress; T34 is next. |
+| 2026-12-04 | Completed `T34`: replaced the warranty placeholder with a live list, status filter, 20-row pagination, computed expiry/status badges, and an edit modal for start date, duration, serial number, and notes. Added a topbar alert indicator with the API alert total linking to `/warranties?alerts=1`, plus loading/empty/error/success states and responsive styles. Added 10 RTL tests and ran a 16-check headless-Chrome expiry-override check. Client lint, all 87 tests, and the production build pass. M7 is in progress; T35 is next. |

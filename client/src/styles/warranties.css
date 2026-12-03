@@ -1,0 +1,123 @@
+/* Topbar alert indicator */
+
+.topbar-alert {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: #839089;
+  font-size: 20px;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.topbar-alert:hover {
+  color: var(--color-brand);
+  background: #f2f7f4;
+}
+
+.topbar-alert > span:first-child {
+  display: inline-block;
+  transform: rotate(45deg);
+}
+
+.topbar-alert-badge {
+  position: absolute;
+  top: -4px;
+  right: -7px;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--color-danger);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+/* List */
+
+.warranty-status-filter {
+  flex: 0 1 200px;
+}
+
+.warranties-table {
+  min-width: 1180px;
+}
+
+.warranty-alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border: 1px solid #f0cdc7;
+  border-radius: var(--radius);
+  background: #fff7f5;
+  color: #8a3023;
+}
+
+.warranty-alert-banner strong {
+  display: block;
+  font-size: 13px;
+}
+
+.warranty-alert-banner p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.warranty-alert-chip {
+  align-self: center;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: #fdecea;
+  color: #a53a2b;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Edit modal */
+
+.warranty-modal-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid #e7ece9;
+  border-radius: 8px;
+  background: #fafcfb;
+}
+
+.warranty-modal-summary p {
+  margin: 4px 0 0;
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .warranty-alert-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (max-width: 520px) {
+  .warranty-status-filter {
+    flex-basis: 100%;
+  }
+
+  .warranty-modal-summary {
+    grid-template-columns: 1fr;
+  }
+}

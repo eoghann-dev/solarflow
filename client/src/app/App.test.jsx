@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from './App.jsx'
 import { AuthProvider } from './AuthContext.jsx'
 
+vi.mock('../services/warranties.js', () => ({
+  listWarrantyAlerts: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+}))
+
 const testUser = {
   id: 'user-1',
   username: 'owner',
