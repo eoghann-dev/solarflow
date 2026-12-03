@@ -162,6 +162,69 @@ describe('installation detail page', () => {
     ).toBeInTheDocument()
   })
 
+  it('derives the completion guard from item progress', async () => {
+    getInstallation.mockResolvedValue(
+      makeInstallation({
+        status: 'IN_PROGRESS',
+        outstandingReleased: undefined,
+        items: [makeItem({ outstandingReleased: 1 })],
+      }),
+    )
+
+    renderPage()
+
+    await screen.findByRole('heading', { name: 'INS-0001' })
+    expect(
+      screen.getByRole('button', { name: 'Complete installation' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByText(/1 released unit\(s\) must be consumed/i),
+    ).toBeInTheDocument()
+  })
+
+  it('edits the schedule and notes for an invoice-backed installation', async () => {
+    const invoiceBacked = makeInstallation({
+      invoiceId: 9,
+      invoice: { id: 9, number: 'INV-2026-0001', status: 'APPROVED' },
+      items: [makeItem({ invoiceItemId: 5, isStandalone: false })],
+    })
+
+    getInstallation.mockResolvedValue(invoiceBacked)
+    updateInstallation.mockResolvedValue({
+      ...invoiceBacked,
+      scheduledFor: '2026-12-20T10:30:00.000Z',
+      notes: 'Gate code 4321',
+    })
+
+    renderPage()
+
+    await screen.findByRole('heading', { name: 'INS-0001' })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit schedule' }))
+
+    const dialog = await screen.findByRole('dialog')
+
+    fireEvent.change(within(dialog).getByLabelText('Scheduled for'), {
+      target: { value: '2026-12-20T10:30' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('Notes'), {
+      target: { value: 'Gate code 4321' },
+    })
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Save changes' }),
+    )
+
+    await waitFor(() => {
+      expect(updateInstallation).toHaveBeenCalledWith(1, {
+        scheduledFor: new Date('2026-12-20T10:30').toISOString(),
+        notes: 'Gate code 4321',
+      })
+    })
+
+    expect(
+      await screen.findByText('Schedule and notes updated.'),
+    ).toBeInTheDocument()
+  })
+
   it('validates damage quantities and requires a reason', async () => {
     getInstallation.mockResolvedValue(makeInstallation())
     damageInstallation.mockResolvedValue(

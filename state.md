@@ -28,7 +28,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M5 — Invoices** — complete (T23–T27 complete).
 
-**M6 — Installations** — in progress (T28–T30 complete; T31–T32 implementation is already present in the repository from prior commits, pending formal ledger verification).
+**M6 — Installations** — in progress (T28–T31 complete; T32 end-to-end verification remains).
 
 ## Current development status
 
@@ -55,7 +55,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T21` is complete: the quotation pages are live against `/api/quotations`, with search/status filters, 20-row pagination, a customer/product builder with quantity and price overrides plus live totals, draft editing, approve/reject actions, validity extension, snapshot-based detail rendering, expired badges, and PDF download. RTL tests and a headless-Chrome smoke test pass.
 - `T22` is complete: the quotation slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and the activity events all passed. Evidence is in `docs/verification/T22-quotations.md`.
 - `T23` is complete: approved quotations convert into immutable `PENDING` invoices with `INV-YYYY-0001` numbers, copied item snapshots, and an `INVOICE_ISSUED` activity event. Authenticated `GET /api/invoices` and `GET /api/invoices/:id` expose items, reservation aggregates, and computed `hasShortage`; no update or delete endpoints exist.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are implemented but `T31` is not yet formally recorded as complete. The dashboard summary begins with `T37`.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are live and `T31` is recorded as complete. The dashboard summary begins with `T37`.
 - `T24` is complete: `POST /api/invoices/:id/approve` transitions `PENDING → APPROVED`, sets `approvedAt`, and runs FIFO reservation in the same transaction; partial reservations yield `hasShortage`. `POST /api/invoices/:id/void` requires a reason, blocks active installations and unreconciled released stock with `409 INVALID_STATE`, releases only remaining `reservedQty` through `RETURN` movements, re-runs allocation for freed stock, preserves consumed/returned/damaged history, and records `INVOICE_VOIDED`.
 - `T25` is complete: `pdfService.renderInvoice` renders PDFKit invoices from stored item snapshots and document metadata, and authenticated `GET /api/invoices/:id/pdf` returns an `application/pdf` attachment named after the `INV-YYYY-0001` number. The PDF shows the invoice number, customer, status and dates, item snapshots, prices, and totals; generation failures are reported as `PDF_ERROR`, and no live product data is queried.
 - `T26` is complete: the invoice list and detail pages are live against `/api/invoices`, with customer/status/shortage filters, 20-row pagination, an immutable read-only detail view, shortage warnings, reservation progress, confirm-before-approve, confirm-and-reason voiding, and PDF download. The detail API now also returns `canVoid` and `voidBlockers` so the UI can disable void and explain active-installation or unreconciled-released-stock blockers.
@@ -63,8 +63,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T28` is complete: the installation module provides authenticated create/list/get/update, invoice-backed and standalone planned lines, forward-only status transitions, `INS-0001` numbering with an advisory lock, and `INSTALLATION_CREATED`/`INSTALLATION_STATUS_CHANGED` activity events. Unit and disposable-PostgreSQL E2E coverage pass.
 - `T29` is complete: authenticated release/consume/return/damage endpoints implement the documented line-type effects, quantity guards, ledger movements, activity events, and post-return/damage reallocation. Invoice-backed release is audit-only; standalone release deducts `onHand`; consume records actuals; invoice-backed return releases the reservation and re-runs allocation; standalone return restores `onHand` and re-runs allocation; invoice-backed damage deducts `onHand`/`reserved` and requires a reason; standalone damage writes off already-released units without a second deduction. Unit and disposable-PostgreSQL E2E coverage pass.
 - `T30` is complete: installation completion requires `IN_PROGRESS` and zero outstanding released stock, applies invoice-backed `CONSUME` deductions for actual installed quantities, sets `completedAt`, and creates one default-duration warranty per consumed line; cancellation deducts recorded consumption, returns usable released units, re-runs allocation, and records activity. Unit and disposable-PostgreSQL E2E coverage pass.
-- The repository also already contains T31–T32 implementation (installation UI and E2E coverage) from prior commits; those tickets remain unrecorded until their own acceptance checks are completed.
-- Next ticket: `T31` (installation frontend); M6 is in progress.
+- The repository also already contains `T32` end-to-end coverage from prior commits; that ticket remains unrecorded until its own acceptance checks are completed.
+- Next ticket: `T32` (installation end-to-end verification); M6 is in progress.
 
 ## Status legend
 
@@ -737,6 +737,27 @@ SolarFlow is an admin-only business management system for a solar installation b
 - Warranty start defaults to `completedAt`; owner start/duration overrides remain T33 scope.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
+### T31 — Installation frontend
+
+**Completed:** 2026-12-03
+
+**Verification:**
+- The installation UI present from prior commits was reviewed against the T31 acceptance criteria and the live API contract. `client/src/services/installations.js`, `client/src/lib/installationForm.js`, the list/detail pages, the create/edit/action/cancel modals, and `client/src/styles/installations.css` were already in place; this entry records their verified completion.
+- The list page provides customer and status filters, 20-row server pagination, invoice-backed versus standalone source, status and outstanding badges, and the new-installation modal.
+- The detail page shows planned/released/consumed/returned/damaged/outstanding/releasable/on-hand quantities, forward-only status control (`PENDING → SCHEDULED → IN_PROGRESS`), schedule and notes editing, release/consume/return/damage forms with per-line maxima and a required damage reason, complete/cancel actions with confirmation, and the generated warranty table.
+- Fixed a latent defect in `InstallationEditModal`: it reused the full create-form validator, so editing schedule/notes always failed with invoice/product line errors. Extracted `validateInstallationSchedule` for the edit flow and kept `validateInstallationForm` for creation.
+- Hardened `canCompleteInstallation` to derive outstanding released stock from item progress (falling back to the installation aggregate), so completion stays disabled whenever any line still has released stock outstanding.
+- Added RTL coverage for invoice-backed creation, invoice-backed schedule/notes editing, the item-derived completion guard, status advance, release/consume/return/damage quantity validation and damage reason, completion with generated warranties, cancellation, and error retry.
+- `client`: `npm test -- --maxWorkers=1` passed (12 files, 77 tests); `npm run lint` passed; `npm run build` passed (395.61 kB JS, 27.54 kB CSS).
+- A headless Chrome 158 smoke test ran the live Vite client against a contract-faithful stub API (no local PostgreSQL service was available; `T32` covers the real database). All 23 checks passed: empty list; create validation and standalone creation; detail load; complete disabled before and while stock is outstanding; `Pending → Scheduled → In progress`; over-quantity release rejection; standalone release reducing on-hand from 10 to 6; partial consume; return; damage reason enforcement; completion confirmation; one 12-month warranty; standalone completion not deducting a second time (on-hand remains 7); no page-level horizontal overflow at 600 px; and no uncaught browser exceptions.
+
+**Notes / decisions:**
+- The UI consumes the server's item-level `outstandingReleased`, `releasable`, `isStandalone`, and product `onHand`/`available` fields directly; it does not recompute inventory effects.
+- Release maxima use `releasable`; consume/return/damage maxima use `outstandingReleased`, matching the API contract. Completion is enabled only for `IN_PROGRESS` installations with zero outstanding released units.
+- Invoice-backed creation uses each invoice item's quantity as the planned maximum; customer matching and non-void enforcement remain server-side.
+- The browser smoke test used a stub API because no PostgreSQL service is available in this environment; the RTL suite and build cover the same UI paths. Real database verification remains `T32`.
+- No server code, schema, migration, or specification file was modified; no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -805,7 +826,7 @@ None.
 | T28 | Installation creation and status API | `[x]` |
 | T29 | Release, consume, return, and damage API | `[x]` |
 | T30 | Installation completion and warranty creation | `[x]` |
-| T31 | Installation frontend | `[ ]` |
+| T31 | Installation frontend | `[x]` |
 | T32 | Installation end-to-end verification | `[ ]` |
 
 ### M7 — Warranties
@@ -894,12 +915,12 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T30` are complete; M1, M2, M3, M4, and M5 are closed. Start with `T31` (installation frontend); M6 is in progress. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T31` are complete; M1, M2, M3, M4, and M5 are closed. Start with `T32` (installation end-to-end verification); M6 is in progress. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are implemented but `T31` is not yet formally recorded. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26`/`T27` provide and verify the live invoice list/detail flow end to end.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, invoices, and installations are live against the API; the warranty, dashboard, and activity pages remain placeholders until their modules land. The installation pages are live and `T31` is recorded as complete. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26`/`T27` provide and verify the live invoice list/detail flow end to end.
 11. `BLK-01` and `BLK-02` are resolved: payments remain out of scope, and standalone installation inventory actions follow the documented release/return/consume/damage rules.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -938,3 +959,4 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 | 2026-12-03 | Completed `T28`: verified the existing installation creation/status API implementation, including invoice-backed and standalone creation, forward-only status transitions, `INS-0001` numbering, list/detail/pagination/auth, and creation/status activity events. No application code changes were required because the implementation was already present. Server lint and 558 tests pass (one parallel cleanup-hook timeout passed on rerun); client lint and 74 tests pass with a single worker. M6 is in progress; T29 is next. |
 | 2026-12-03 | Completed `T29`: verified the existing release/consume/return/damage API implementation for invoice-backed and standalone lines, including audit-only versus physical release, consume actuals, reservation release and reallocation, standalone `onHand` restoration, reasoned damage without double deduction, over-quantity `409` guards, transaction rollback, and activity/ledger evidence. Added three focused E2E cases and auth coverage for all four action routes; no application code changes were required. Server lint and all 561 tests pass. M6 is in progress; T30 is next. |
 | 2026-12-03 | Completed `T30`: verified the existing completion/cancellation and warranty-creation implementation. Completion requires `IN_PROGRESS` and zero outstanding released stock, applies invoice-backed `CONSUME` deductions, sets `completedAt`, and creates one default-duration warranty per consumed line; cancellation deducts recorded consumption, returns usable released units, re-runs allocation, and records activity. Added two E2E cases (multi-line warranty creation and completion guards) plus auth coverage for complete/cancel; no application code changes were required. Server lint and all 563 tests pass. M6 is in progress; T31 is next. |
+| 2026-12-03 | Completed `T31`: verified the installation frontend (list/detail, filters, creation, workflow controls, stock actions, completion/cancellation, warranties) against the acceptance criteria. Fixed the schedule/notes edit validator so it no longer reuses create-form item checks, and hardened the completion guard to derive outstanding stock from line progress. Added RTL coverage for invoice-backed creation and editing, the item-derived completion guard, and existing action flows. Client lint and all 77 tests pass and the production build succeeds; a 23-check headless-Chrome smoke test against a contract-faithful stub API passed. M6 is in progress; T32 is next. |

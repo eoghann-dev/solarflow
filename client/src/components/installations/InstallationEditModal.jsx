@@ -6,7 +6,7 @@ import {
   hasFormErrors,
   MAX_INSTALLATION_NOTES,
   toDateTimeLocal,
-  validateInstallationForm,
+  validateInstallationSchedule,
 } from '../../lib/installationForm.js'
 
 export default function InstallationEditModal({
@@ -40,7 +40,7 @@ export default function InstallationEditModal({
     event.preventDefault()
     setFormError('')
 
-    const nextErrors = validateInstallationForm(values)
+    const nextErrors = validateInstallationSchedule(values)
 
     if (hasFormErrors(nextErrors)) {
       setErrors(nextErrors)

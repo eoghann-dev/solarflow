@@ -228,4 +228,63 @@ describe('installations page', () => {
       ),
     ).toBeInTheDocument()
   })
+
+  it('creates an invoice-backed installation from the modal', async () => {
+    listInstallations.mockResolvedValue({ items: [], total: 0 })
+    listInvoices.mockResolvedValue({
+      items: [
+        {
+          id: 9,
+          number: 'INV-2026-0001',
+          status: 'APPROVED',
+          customerId: 1,
+          items: [
+            {
+              id: 55,
+              productId: 3,
+              nameSnapshot: 'Solar Panel',
+              quantity: 4,
+            },
+          ],
+        },
+      ],
+      total: 1,
+    })
+    createInstallation.mockResolvedValue({
+      ...invoiceInstallation,
+      number: 'INS-0004',
+    })
+
+    renderPage()
+
+    await screen.findByText('No installations yet')
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'New installation' })[0],
+    )
+
+    const dialog = await screen.findByRole('dialog')
+
+    fireEvent.change(within(dialog).getByLabelText('Customer'), {
+      target: { value: '1' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('Invoice'), {
+      target: { value: '9' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('Quantity'), {
+      target: { value: '3' },
+    })
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Create installation' }),
+    )
+
+    await waitFor(() => {
+      expect(createInstallation).toHaveBeenCalledWith({
+        customerId: 1,
+        invoiceId: 9,
+        scheduledFor: null,
+        notes: null,
+        items: [{ invoiceItemId: 55, quantity: 3 }],
+      })
+    })
+  })
 })

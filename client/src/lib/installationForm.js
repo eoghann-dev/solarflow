@@ -63,10 +63,18 @@ export function nextPatchStatus(status) {
 }
 
 export function canCompleteInstallation(installation) {
-  return (
-    installation?.status === 'IN_PROGRESS' &&
-    Number(installation?.outstandingReleased ?? 0) === 0
-  )
+  if (installation?.status !== 'IN_PROGRESS') return false
+
+  const items = Array.isArray(installation?.items) ? installation.items : null
+
+  const outstanding = items
+    ? items.reduce(
+        (total, item) => total + Number(item?.outstandingReleased ?? 0),
+        0,
+      )
+    : Number(installation?.outstandingReleased ?? 0)
+
+  return outstanding === 0
 }
 
 export function canCancelInstallation(installation) {
@@ -149,12 +157,8 @@ export function toDateTimeLocal(value) {
   ].join('T')
 }
 
-export function validateInstallationForm(values) {
+export function validateInstallationSchedule(values) {
   const errors = {}
-
-  if (!values.customerId) {
-    errors.customerId = 'Choose a customer'
-  }
 
   if (values.notes && values.notes.length > MAX_INSTALLATION_NOTES) {
     errors.notes = `Notes must be ${MAX_INSTALLATION_NOTES} characters or fewer`
@@ -162,6 +166,16 @@ export function validateInstallationForm(values) {
 
   if (values.scheduledFor && !toIsoOrNull(values.scheduledFor)) {
     errors.scheduledFor = 'Enter a valid schedule date and time'
+  }
+
+  return errors
+}
+
+export function validateInstallationForm(values) {
+  const errors = validateInstallationSchedule(values)
+
+  if (!values.customerId) {
+    errors.customerId = 'Choose a customer'
   }
 
   if (values.mode === 'invoice') {
