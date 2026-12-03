@@ -26,7 +26,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M4 — Quotations** — complete (T18–T22 complete).
 
-**M5 — Invoices** — in progress (T23–T25 complete).
+**M5 — Invoices** — in progress (T23–T26 complete).
 
 ## Current development status
 
@@ -53,10 +53,11 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T21` is complete: the quotation pages are live against `/api/quotations`, with search/status filters, 20-row pagination, a customer/product builder with quantity and price overrides plus live totals, draft editing, approve/reject actions, validity extension, snapshot-based detail rendering, expired badges, and PDF download. RTL tests and a headless-Chrome smoke test pass.
 - `T22` is complete: the quotation slice was verified end to end against real PostgreSQL through both a committed API workflow test and a headless-Chrome run of the live UI. Draft creation/editing, approval with both timestamps, PDF content and snapshot stability, expiry blocking with validity extension, terminal rejection, yearly numbering, pagination, and the activity events all passed. Evidence is in `docs/verification/T22-quotations.md`.
 - `T23` is complete: approved quotations convert into immutable `PENDING` invoices with `INV-YYYY-0001` numbers, copied item snapshots, and an `INVOICE_ISSUED` activity event. Authenticated `GET /api/invoices` and `GET /api/invoices/:id` expose items, reservation aggregates, and computed `hasShortage`; no update or delete endpoints exist.
-- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, and quotations are live; the invoice API (reads, approval, reservation, void) is live but its page remains a placeholder until `T26`; the dashboard summary begins with `T37`.
+- The client is no longer a mock dashboard, but business pages are placeholders until their modules land. Auth, inventory, customers, quotations, and invoices are live; the installation, warranty, and dashboard pages remain placeholders until their modules land. The dashboard summary begins with `T37`.
 - `T24` is complete: `POST /api/invoices/:id/approve` transitions `PENDING → APPROVED`, sets `approvedAt`, and runs FIFO reservation in the same transaction; partial reservations yield `hasShortage`. `POST /api/invoices/:id/void` requires a reason, blocks active installations and unreconciled released stock with `409 INVALID_STATE`, releases only remaining `reservedQty` through `RETURN` movements, re-runs allocation for freed stock, preserves consumed/returned/damaged history, and records `INVOICE_VOIDED`.
 - `T25` is complete: `pdfService.renderInvoice` renders PDFKit invoices from stored item snapshots and document metadata, and authenticated `GET /api/invoices/:id/pdf` returns an `application/pdf` attachment named after the `INV-YYYY-0001` number. The PDF shows the invoice number, customer, status and dates, item snapshots, prices, and totals; generation failures are reported as `PDF_ERROR`, and no live product data is queried.
-- Next ticket: `T26` (invoice frontend); M5 is in progress.
+- `T26` is complete: the invoice list and detail pages are live against `/api/invoices`, with customer/status/shortage filters, 20-row pagination, an immutable read-only detail view, shortage warnings, reservation progress, confirm-before-approve, confirm-and-reason voiding, and PDF download. The detail API now also returns `canVoid` and `voidBlockers` so the UI can disable void and explain active-installation or unreconciled-released-stock blockers.
+- Next ticket: `T27` (invoice end-to-end verification); M5 is in progress.
 
 ## Status legend
 
@@ -572,7 +573,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `hasShortage` is status-gated rather than a raw `reservedQty < quantity` comparison, so newly converted pending invoices are not falsely flagged and void invoices do not report outstanding demand.
 - The `shortage` list filter is applied in memory after loading the filtered candidate set because the condition spans multiple counters; the unfiltered path keeps database-level pagination.
 - Invoice listing intentionally supports only the documented `customerId`, `status`, and `shortage` filters; no search parameter was added.
-- The invoice read API is live, but the invoice page remains a placeholder until `T26`. Approval, reservation, and void remain `T24` scope.
+- At `T23`, the invoice read API was live but the invoice page remained a placeholder; approval, reservation, and void were still `T24` scope. The page became live in `T26`.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
 ### T24 — Invoice approval, reservation, and void
@@ -616,6 +617,31 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The PDF status reflects the invoice at render time (`PENDING`, `APPROVED`, or `VOID`). This is the only field that can change after issuance, and product changes cannot affect either the snapshot content or the status.
 - The existing `formatPdfDate` helper is reused for all invoice dates, keeping the UTC date formatting identical to quotations.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T26 — Invoice frontend
+
+**Completed:** 2026-12-03
+
+**Verification:**
+- Added `client/src/services/invoices.js` for list/get/approve/void plus an `invoicePdfUrl` helper. All requests go through `apiRequest`, so the session cookie, normalized errors, and `VITE_API_URL` handling stay centralized.
+- Replaced both invoice placeholders with live pages. `InvoicesPage` renders customer/status/shortage filters, 20-row pagination, status and shortage badges, reserved/ordered progress, and links to each invoice. `InvoiceDetailPage` renders an immutable read-only banner, summary, customer contact, shortage warning with per-item shortages, reservation progress, item-level reserved/consumed/returned/damaged/still-needed quantities, and PDF download.
+- Approval uses the shared `ConfirmDialog`; voiding uses a dedicated `VoidInvoiceModal` that requires a non-empty reason of at most 500 characters and confirms the permanent action. Success messages, loading, empty, error-with-retry, and disabled-action states are implemented.
+- Added `client/src/lib/invoiceForm.js` for status labels/tones, approval and void eligibility, blocker access, void-reason validation, reservation summaries/progress, and money/date formatting.
+- Added `client/src/styles/invoices.css` and imported it from `styles/index.css`; table, summary, shortage, progress, and action layouts remain usable at 1440px and 600px.
+- To satisfy the disable-void requirement before `T28` exists, the invoice detail API now returns additive `canVoid` and `voidBlockers` fields computed from linked installation statuses and `outstandingReleased`. `computeVoidBlockers` was extracted from `findVoidBlocker`; `getInvoice` and the approve/void responses load installations and serialize voidability, while list/conversion responses remain unchanged.
+- `client/src/pages/InvoicesPage.test.jsx` (4 tests) and `client/src/pages/InvoiceDetailPage.test.jsx` (6 tests) cover list/filter/pagination data, shortage badges, immutable display, PDF link, approval confirmation and success, required void reason, void payload/success, disabled void with blocker explanation, and error retries.
+- `server/tests/invoices.unit.test.js` gained 3 tests for conditional voidability serialization, multiple blockers, and void eligibility. `server/tests/invoices.test.js` gained assertions that detail responses expose `canVoid`/`voidBlockers` and that active installations and unreconciled released stock are reported.
+- `client`: `npm run lint` passed; `npm test` passed (10 files, 63 tests; 10 new); `npm run build` passed (`356.70 kB` JS, `22.53 kB` CSS).
+- `server`: `npm run lint` passed; `npm test` passed (27 files, 512 tests).
+- A headless-Brave smoke test ran the live Vite client through the `/api` proxy against the real Express API and PostgreSQL. All 39 checks passed: unauthenticated redirect and login; live list with pending/approved/void data and shortage badges; customer/status/shortage filters; immutable detail with a PDF link and no edit control; approval confirmation reserving stock; empty-reason void rejection followed by a successful reasoned void; a shortage invoice with an active installation fixture showing a disabled void button and both blocker explanations; 40% reservation progress; and no page-level horizontal overflow at 1440px or 600px.
+- The fixture installation was created directly through Prisma because installation endpoints are not implemented until `T28`; it is verification-only and no installation behavior was added.
+
+**Notes / decisions:**
+- The invoice list has no create action because invoices are issued only by converting an approved quotation; the empty state links to quotations instead.
+- The detail API's `canVoid`/`voidBlockers` fields are additive read-only support required to disable void with an explanation before installation endpoints exist. The server still enforces the guards in `voidInvoice`, and no invoice update/delete route was added.
+- The list response continues to omit voidability to avoid joining installations for every row; the detail page is the only place where void is offered.
+- The browser smoke test used a disposable PostgreSQL database, API process, Vite process, and Brave profile, all removed afterwards. No development data, schema, migration, or specification file was modified.
+- No new blockers or ambiguities were introduced.
 
 ## In-progress tickets
 
@@ -675,7 +701,7 @@ None.
 | T23 | Invoice conversion and read API | `[x]` |
 | T24 | Invoice approval, reservation, and void | `[x]` |
 | T25 | Invoice PDF | `[x]` |
-| T26 | Invoice frontend | `[ ]` |
+| T26 | Invoice frontend | `[x]` |
 | T27 | Invoice end-to-end verification | `[ ]` |
 
 ### M6 — Installations
@@ -772,12 +798,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T25` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T26` (invoice frontend). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T26` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T27` (invoice end-to-end verification). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, and quotations are live against the API; the invoice API (reads, approval, reservation, void, PDF) is live but the invoice, installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion now creates a real `PENDING` invoice; the invoice page remains `T26` scope.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, and invoices are live against the API; the installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26` now provides the live invoice list/detail UI.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -811,3 +837,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-03 | Completed `T23`: added authenticated invoice reads and approved-quotation conversion. Conversion copies customer/item snapshots into one `PENDING` invoice, marks the quotation `CONVERTED`, uses transactional `INV-YYYY-0001` yearly numbering, and writes `INVOICE_ISSUED`. Lists support customer/status/shortage filters and pagination; details expose item reservation counters, aggregates, and computed `hasShortage`; invoices have no update/delete routes. Added 20 unit and 15 disposable-PostgreSQL Supertest tests. Server lint and all 485 tests pass. M5 remains in progress; T24 is next. |
 | 2026-12-03 | Completed `T24`: added authenticated invoice approval and void. Approval sets `approvedAt` and runs FIFO reservation in the same transaction; void requires a reason, blocks active installations and unreconciled released stock, releases only remaining reservations via `RETURN` movements, reallocates freed stock, retains consumption history, and records `INVOICE_VOIDED`. Added 7 unit and 10 disposable-PostgreSQL Supertest tests. Server lint and all 502 tests pass. M5 remains in progress; T25 is next. |
 | 2026-12-03 | Completed `T25`: added PDFKit `pdfService.renderInvoice` and authenticated `GET /api/invoices/:id/pdf`, rendering invoices from stored snapshots with `application/pdf` downloads, status/date details, and `PDF_ERROR` failure handling. Refactored shared PDF helpers so quotation output is unchanged. Added 3 unit and 4 disposable-PostgreSQL invoice PDF tests covering content, status, void dates, snapshot stability, auth, and standard errors. Server lint and all 509 tests pass. M5 remains in progress; T26 is next. |
+| 2026-12-03 | Completed `T26`: replaced the invoice placeholders with live list and detail pages, a credentialed invoice service, form helpers, shortage warnings, reservation progress, confirm-before-approve, confirm-and-reason voiding, PDF download, and responsive invoice styles. Added additive `canVoid`/`voidBlockers` detail fields computed from linked installations so the UI can disable void and explain blockers. Added 10 RTL tests, 3 server unit tests, and detail-contract assertions; server lint and all 512 tests pass, client lint and all 63 tests pass, and the production build succeeds. A 39-check headless-Brave smoke test against real PostgreSQL passed. M5 remains in progress; T27 is next. |

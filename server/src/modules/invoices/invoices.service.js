@@ -195,13 +195,16 @@ export function computeOutstandingReleased(item) {
 }
 
 /**
- * Return the first reason an invoice cannot be voided, or `null` when it is
- * safe. Active installations and unreconciled released stock both block void.
+ * Every reason an invoice cannot currently be voided. Active installations and
+ * unreconciled released stock both block void, and the detail endpoint exposes
+ * the list so the client can disable the action and explain why.
  */
-export function findVoidBlocker(installations = []) {
+export function computeVoidBlockers(installations = []) {
+    const blockers = [];
+
     for (const installation of installations) {
         if (ACTIVE_INSTALLATION_STATUSES.includes(installation?.status)) {
-            return {
+            blockers.push({
                 type: "ACTIVE_INSTALLATION",
                 installationId: installation.id,
                 installationNumber: installation.number ?? null,
@@ -209,14 +212,14 @@ export function findVoidBlocker(installations = []) {
                 message: `Invoice cannot be voided while installation ${
                     installation.number ?? installation.id
                 } is ${installation.status}`,
-            };
+            });
         }
 
         for (const item of installation?.items ?? []) {
             const outstandingReleased = computeOutstandingReleased(item);
 
             if (outstandingReleased > 0) {
-                return {
+                blockers.push({
                     type: "OUTSTANDING_RELEASED",
                     installationId: installation.id,
                     installationNumber: installation.number ?? null,
@@ -225,12 +228,20 @@ export function findVoidBlocker(installations = []) {
                     message: `Invoice cannot be voided while installation ${
                         installation.number ?? installation.id
                     } has ${outstandingReleased} unit(s) of released stock unreconciled`,
-                };
+                });
             }
         }
     }
 
-    return null;
+    return blockers;
+}
+
+/**
+ * Return the first reason an invoice cannot be voided, or `null` when it is
+ * safe.
+ */
+export function findVoidBlocker(installations = []) {
+    return computeVoidBlockers(installations)[0] ?? null;
 }
 
 /**
@@ -252,7 +263,12 @@ export async function approveInvoice(id) {
     return prisma.$transaction(async (tx) => {
         const existing = await tx.invoice.findUnique({
             where: { id: invoiceId },
-            include: invoiceInclude,
+            include: {
+                ...invoiceInclude,
+                installations: {
+                    include: { items: true },
+                },
+            },
         });
 
         if (!existing) {
@@ -285,11 +301,16 @@ export async function approveInvoice(id) {
 
         const invoice = await tx.invoice.findUniqueOrThrow({
             where: { id: invoiceId },
-            include: invoiceInclude,
+            include: {
+                ...invoiceInclude,
+                installations: {
+                    include: { items: true },
+                },
+            },
         });
 
         return {
-            invoice: serializeInvoice(invoice),
+            invoice: serializeInvoice(invoice, { includeVoidability: true }),
             allocation,
         };
     });
@@ -428,11 +449,16 @@ export async function voidInvoice(id, input) {
 
         const invoice = await tx.invoice.findUniqueOrThrow({
             where: { id: invoiceId },
-            include: invoiceInclude,
+            include: {
+                ...invoiceInclude,
+                installations: {
+                    include: { items: true },
+                },
+            },
         });
 
         return {
-            invoice: serializeInvoice(invoice),
+            invoice: serializeInvoice(invoice, { includeVoidability: true }),
             allocation,
         };
     });
@@ -469,7 +495,7 @@ export function serializeInvoiceItem(item, invoiceStatus) {
     };
 }
 
-export function serializeInvoice(invoice) {
+export function serializeInvoice(invoice, { includeVoidability = false } = {}) {
     const items = (invoice.items ?? []).map((item) =>
         serializeInvoiceItem(item, invoice.status),
     );
@@ -498,7 +524,7 @@ export function serializeInvoice(invoice) {
           }
         : null;
 
-    return {
+    const serialized = {
         id: invoice.id,
         number: invoice.number,
         status: invoice.status,
@@ -517,6 +543,17 @@ export function serializeInvoice(invoice) {
         createdAt: invoice.createdAt,
         updatedAt: invoice.updatedAt,
     };
+
+    if (includeVoidability) {
+        const voidBlockers = computeVoidBlockers(invoice.installations);
+
+        serialized.canVoid =
+            VOIDABLE_INVOICE_STATUSES.includes(invoice.status) &&
+            voidBlockers.length === 0;
+        serialized.voidBlockers = voidBlockers;
+    }
+
+    return serialized;
 }
 
 /**
@@ -678,14 +715,19 @@ export async function getInvoice(id) {
 
     const invoice = await prisma.invoice.findUnique({
         where: { id: invoiceId },
-        include: invoiceInclude,
+        include: {
+            ...invoiceInclude,
+            installations: {
+                include: { items: true },
+            },
+        },
     });
 
     if (!invoice) {
         throw new HttpError(404, "NOT_FOUND", "Invoice not found");
     }
 
-    return serializeInvoice(invoice);
+    return serializeInvoice(invoice, { includeVoidability: true });
 }
 
 /**

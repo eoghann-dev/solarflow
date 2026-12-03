@@ -7,6 +7,7 @@ import {
     computeInvoiceTotal,
     computeItemRemainingDemand,
     computeOutstandingReleased,
+    computeVoidBlockers,
     findVoidBlocker,
     formatInvoiceNumber,
     getInvoiceYear,
@@ -220,6 +221,87 @@ describe("invoice serialization", () => {
             remainingDemand: 1,
             hasShortage: true,
         });
+    });
+
+    it("includes voidability only for detail responses", () => {
+        const withoutVoidability = serializeInvoice(baseInvoice());
+
+        expect(withoutVoidability).not.toHaveProperty("canVoid");
+        expect(withoutVoidability).not.toHaveProperty("voidBlockers");
+
+        const detail = serializeInvoice(
+            baseInvoice({
+                installations: [
+                    {
+                        id: 7,
+                        number: "INS-0007",
+                        status: "COMPLETED",
+                        items: [
+                            {
+                                id: 11,
+                                releasedQty: 4,
+                                consumedQty: 1,
+                                returnedQty: 1,
+                                damagedQty: 0,
+                            },
+                        ],
+                    },
+                ],
+            }),
+            { includeVoidability: true },
+        );
+
+        expect(detail.canVoid).toBe(false);
+        expect(detail.voidBlockers).toEqual([
+            expect.objectContaining({
+                type: "OUTSTANDING_RELEASED",
+                installationId: 7,
+                outstandingReleased: 2,
+            }),
+        ]);
+    });
+
+    it("reports every void blocker, not only the first", () => {
+        const blockers = computeVoidBlockers([
+            { id: 4, number: "INS-0004", status: "SCHEDULED", items: [] },
+            {
+                id: 7,
+                number: "INS-0007",
+                status: "COMPLETED",
+                items: [
+                    {
+                        id: 11,
+                        releasedQty: 2,
+                        consumedQty: 0,
+                        returnedQty: 0,
+                        damagedQty: 0,
+                    },
+                ],
+            },
+        ]);
+
+        expect(blockers).toHaveLength(2);
+        expect(blockers.map((blocker) => blocker.type)).toEqual([
+            "ACTIVE_INSTALLATION",
+            "OUTSTANDING_RELEASED",
+        ]);
+    });
+
+    it("allows void for a pending or approved invoice with no blockers", () => {
+        for (const status of ["PENDING", "APPROVED"]) {
+            const detail = serializeInvoice(baseInvoice({ status }), {
+                includeVoidability: true,
+            });
+
+            expect(detail.canVoid).toBe(true);
+            expect(detail.voidBlockers).toEqual([]);
+        }
+
+        const voided = serializeInvoice(baseInvoice({ status: "VOID" }), {
+            includeVoidability: true,
+        });
+
+        expect(voided.canVoid).toBe(false);
     });
 });
 

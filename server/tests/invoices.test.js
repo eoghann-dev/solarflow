@@ -462,6 +462,8 @@ describe("invoice reads", () => {
             damagedQty: 0,
             hasShortage: false,
         });
+        expect(response.body.canVoid).toBe(true);
+        expect(response.body.voidBlockers).toEqual([]);
         expect(response.body.items[0]).toMatchObject({
             quantity: 4,
             unitPrice: "180.00",
@@ -1004,6 +1006,17 @@ describe("invoice voiding", () => {
             expect(blocked.status).toBe(409);
             expect(blocked.body.error.code).toBe("INVALID_STATE");
             expect(blocked.body.error.message).toContain(status);
+
+            const blockedDetail = await agent.get(
+                `/api/invoices/${invoice.body.id}`,
+            );
+            expect(blockedDetail.body.canVoid).toBe(false);
+            expect(blockedDetail.body.voidBlockers).toEqual([
+                expect.objectContaining({
+                    type: "ACTIVE_INSTALLATION",
+                    status,
+                }),
+            ]);
         }
 
         const unchanged = await agent.get(`/api/invoices/${invoice.body.id}`);
@@ -1046,6 +1059,15 @@ describe("invoice voiding", () => {
                 field: "releasedQty",
                 message: expect.stringContaining("unreconciled"),
             },
+        ]);
+
+        const blockedDetail = await agent.get(`/api/invoices/${invoice.body.id}`);
+        expect(blockedDetail.body.canVoid).toBe(false);
+        expect(blockedDetail.body.voidBlockers).toEqual([
+            expect.objectContaining({
+                type: "OUTSTANDING_RELEASED",
+                outstandingReleased: 2,
+            }),
         ]);
 
         await prisma.installationItem.update({
