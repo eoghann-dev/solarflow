@@ -26,7 +26,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M4 — Quotations** — complete (T18–T22 complete).
 
-**M5 — Invoices** — in progress (T23–T26 complete).
+**M5 — Invoices** — complete (T23–T27 complete).
 
 ## Current development status
 
@@ -57,7 +57,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T24` is complete: `POST /api/invoices/:id/approve` transitions `PENDING → APPROVED`, sets `approvedAt`, and runs FIFO reservation in the same transaction; partial reservations yield `hasShortage`. `POST /api/invoices/:id/void` requires a reason, blocks active installations and unreconciled released stock with `409 INVALID_STATE`, releases only remaining `reservedQty` through `RETURN` movements, re-runs allocation for freed stock, preserves consumed/returned/damaged history, and records `INVOICE_VOIDED`.
 - `T25` is complete: `pdfService.renderInvoice` renders PDFKit invoices from stored item snapshots and document metadata, and authenticated `GET /api/invoices/:id/pdf` returns an `application/pdf` attachment named after the `INV-YYYY-0001` number. The PDF shows the invoice number, customer, status and dates, item snapshots, prices, and totals; generation failures are reported as `PDF_ERROR`, and no live product data is queried.
 - `T26` is complete: the invoice list and detail pages are live against `/api/invoices`, with customer/status/shortage filters, 20-row pagination, an immutable read-only detail view, shortage warnings, reservation progress, confirm-before-approve, confirm-and-reason voiding, and PDF download. The detail API now also returns `canVoid` and `voidBlockers` so the UI can disable void and explain active-installation or unreconciled-released-stock blockers.
-- Next ticket: `T27` (invoice end-to-end verification); M5 is in progress.
+- `T27` is complete: the invoice slice was verified end to end against real PostgreSQL through a committed API workflow test and a headless-Brave run of the live UI. Quotation conversion, FIFO approval with partial reservations and shortages, stock receipt reallocation, idempotent manual allocation, voiding with preserved history, movement/activity evidence, yearly numbering, and PDF output all passed. Evidence is in `docs/verification/T27-invoices.md`.
+- Next ticket: `T28` (installation creation and status API); M5 is complete and M6 is next.
 
 ## Status legend
 
@@ -643,6 +644,25 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The browser smoke test used a disposable PostgreSQL database, API process, Vite process, and Brave profile, all removed afterwards. No development data, schema, migration, or specification file was modified.
 - No new blockers or ambiguities were introduced.
 
+### T27 — Invoice end-to-end verification
+
+**Completed:** 2026-12-03
+
+**Verification:**
+- Added `server/tests/invoices.e2e.test.js`, which provisions a throwaway PostgreSQL database and drives the invoice slice through the real Express app: two approved quotations converted to invoices, FIFO approval with a one-unit partial reservation, a later invoice left fully short, a stock receipt allocating oldest-first and clearing the older shortage, an idempotent manual allocation, and a reasoned void that releases the older reservation and immediately reallocates a unit to the newer invoice.
+- The E2E test verifies `INV-YYYY-0001`/`0002` yearly numbers, copied customer/item snapshots and totals, `reservedQty`, `remainingDemand`, and `hasShortage` before and after each step, the shortage list filter, product counters (`onHand = 3`, `reserved = 2`), per-invoice `RESERVE` totals, the void `RETURN` movement, the `INVOICE_ISSUED`/`INVOICE_VOIDED` activity events, the void activity metadata (`releasedQuantity: 2`, `reallocatedQuantity: 1`), and that the voided invoice remains readable with its original history.
+- `server`: `npm test` passed (28 files, 513 tests); `npm run lint` passed.
+- `client`: `npm test` passed (10 files, 63 tests); `npm run lint` passed; `npm run build` passed (`356.70 kB` JS, `22.53 kB` CSS).
+- A headless-Brave smoke test ran the live Vite client through the `/api` proxy against the real Express API and PostgreSQL. All 24 checks passed: unauthenticated redirect and login; quotation conversion through the UI; immutable detail and PDF link; approval with a one-unit partial reservation and shortage banner; inventory receipt of two units with automatic reservation; shortage cleared on return; idempotent manual reallocation with no new movements; empty-reason void rejection; reasoned void with the permanent banner and retained history; product counters and ledger evidence; PDF still served for the voided record; empty shortage list; void status in the list; no page-level horizontal overflow at 1440px/600px; and no runtime exceptions.
+- Full evidence and the acceptance checklist mapping are in `docs/verification/T27-invoices.md`.
+- No application code changes were required; no invoice defects were found.
+
+**Notes / decisions:**
+- The committed E2E test uses two invoices to prove FIFO ordering explicitly: the first-approved invoice receives the only available unit, and after the void its released stock is reallocated to the remaining outstanding invoice.
+- The browser smoke test uses the UI for quotation conversion, invoice approval, inventory stock receipt, manual reallocation verification through the API, and voiding; customer, product, and approved-quotation setup use the real API so the check stays focused on the invoice workflow.
+- The verification environment used a disposable PostgreSQL 18.6 database on `localhost:5432`; it was removed afterwards. Server tests continue to use disposable databases and never touch development or production data.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
 ## In-progress tickets
 
 None.
@@ -702,7 +722,7 @@ None.
 | T24 | Invoice approval, reservation, and void | `[x]` |
 | T25 | Invoice PDF | `[x]` |
 | T26 | Invoice frontend | `[x]` |
-| T27 | Invoice end-to-end verification | `[ ]` |
+| T27 | Invoice end-to-end verification | `[x]` |
 
 ### M6 — Installations
 
@@ -798,12 +818,12 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T26` are complete; M1, M2, M3, and M4 are closed, and M5 is in progress. Start with `T27` (invoice end-to-end verification). The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T27` are complete; M1, M2, M3, M4, and M5 are closed. Start with `T28` (installation creation and status API); M6 is next. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
 9. Keep `server/generated/prisma/` and `.env` out of git.
-10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, and invoices are live against the API; the installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26` now provides the live invoice list/detail UI.
+10. `client/src/app/App.jsx` is a routed shell. Auth, inventory, customers, quotations, and invoices are live against the API; the installation, warranty, dashboard, and activity pages remain placeholders until their modules land. Replace each placeholder with live API data as its module lands; do not reintroduce hardcoded mock figures. Quotation conversion creates a real `PENDING` invoice, and `T26`/`T27` provide and verify the live invoice list/detail flow end to end.
 11. Do not enable standalone installation inventory actions until `BLK-02` is resolved, and do not build payment features while `BLK-01` is open.
 12. All client HTTP traffic must go through `client/src/services/api.js` (or a module service such as `auth.js` built on it). Do not call `fetch` directly in components or pages, and do not hardcode API hosts; development uses the Vite `/api` proxy and production uses `VITE_API_URL`.
 
@@ -838,3 +858,4 @@ Owner decisions recorded 2026-11-30. These are binding for implementation.
 | 2026-12-03 | Completed `T24`: added authenticated invoice approval and void. Approval sets `approvedAt` and runs FIFO reservation in the same transaction; void requires a reason, blocks active installations and unreconciled released stock, releases only remaining reservations via `RETURN` movements, reallocates freed stock, retains consumption history, and records `INVOICE_VOIDED`. Added 7 unit and 10 disposable-PostgreSQL Supertest tests. Server lint and all 502 tests pass. M5 remains in progress; T25 is next. |
 | 2026-12-03 | Completed `T25`: added PDFKit `pdfService.renderInvoice` and authenticated `GET /api/invoices/:id/pdf`, rendering invoices from stored snapshots with `application/pdf` downloads, status/date details, and `PDF_ERROR` failure handling. Refactored shared PDF helpers so quotation output is unchanged. Added 3 unit and 4 disposable-PostgreSQL invoice PDF tests covering content, status, void dates, snapshot stability, auth, and standard errors. Server lint and all 509 tests pass. M5 remains in progress; T26 is next. |
 | 2026-12-03 | Completed `T26`: replaced the invoice placeholders with live list and detail pages, a credentialed invoice service, form helpers, shortage warnings, reservation progress, confirm-before-approve, confirm-and-reason voiding, PDF download, and responsive invoice styles. Added additive `canVoid`/`voidBlockers` detail fields computed from linked installations so the UI can disable void and explain blockers. Added 10 RTL tests, 3 server unit tests, and detail-contract assertions; server lint and all 512 tests pass, client lint and all 63 tests pass, and the production build succeeds. A 39-check headless-Brave smoke test against real PostgreSQL passed. M5 remains in progress; T27 is next. |
+| 2026-12-03 | Completed `T27`: added a committed invoice API E2E workflow test covering conversion, FIFO approval with partial reservations and shortages, stock receipt reallocation, idempotent manual allocation, and voiding with retained history. Verified the live UI through headless Brave against real PostgreSQL with 24 checks covering conversion, approval, shortage display, inventory receipt, cleared shortage, manual reallocation, reasoned void, ledger/activity evidence, PDF output, list status, and responsive layout. Server lint and all 513 tests pass; client lint, all 63 tests, and the production build pass. Added `docs/verification/T27-invoices.md` and closed M5. |
