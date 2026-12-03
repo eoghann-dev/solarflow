@@ -1184,6 +1184,353 @@ describe("installation stock action guards and ledger evidence", () => {
     });
 });
 
+// T32: the installation acceptance workflow in one pass. An invoice-backed
+// installation is released, partially consumed, partially returned, partially
+// damaged, and completed. The test proves that consume records actuals without
+// touching stock, completion applies the physical deduction, and warranties
+// match the installed quantities. A second case covers cancellation
+// reconciliation end to end.
+describe("T32 installation end-to-end acceptance workflow", () => {
+    it("releases, partially consumes, returns, damages, and completes with warranties", async () => {
+        const customer = await createCustomer();
+        const panel = await createProduct({
+            name: "T32 Panel",
+            sku: "PANEL-T32-COMPLETE",
+            onHand: 5,
+            defaultWarrantyMonths: 12,
+        });
+
+        const invoice = await createApprovedInvoice(customer.id, [
+            { productId: panel.id, quantity: 4 },
+        ]);
+
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 5,
+            reserved: 4,
+        });
+
+        const installation = await createInstallation({
+            customerId: customer.id,
+            invoiceId: invoice.id,
+            scheduledFor: "2026-12-12T08:00:00.000Z",
+            notes: "T32 acceptance workflow",
+            items: [
+                { invoiceItemId: invoice.items[0].id, quantity: 4 },
+            ],
+        });
+        const itemId = installation.items[0].id;
+
+        await moveToInProgress(installation.id);
+
+        // Release is audit-only for invoice-backed lines.
+        const released = await postAction(installation.id, "release", {
+            items: [{ itemId, quantity: 4 }],
+        });
+        expect(released.status).toBe(200);
+        expect(released.body.items[0]).toMatchObject({
+            releasedQty: 4,
+            consumedQty: 0,
+            returnedQty: 0,
+            damagedQty: 0,
+            outstandingReleased: 4,
+            releasable: 0,
+        });
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 5,
+            reserved: 4,
+        });
+
+        // Completion is blocked while released stock is unresolved.
+        const blocked = await postAction(installation.id, "complete", {});
+        expect(blocked.status).toBe(409);
+        expect(blocked.body.error.code).toBe("INVALID_STATE");
+        expect(await prisma.warranty.count()).toBe(0);
+
+        // Consume records two actual installed units without deducting stock.
+        const consumed = await postAction(installation.id, "consume", {
+            items: [{ itemId, quantity: 2 }],
+        });
+        expect(consumed.status).toBe(200);
+        expect(consumed.body.items[0]).toMatchObject({
+            releasedQty: 4,
+            consumedQty: 2,
+            outstandingReleased: 2,
+        });
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 5,
+            reserved: 4,
+        });
+
+        // Return one undamaged unit. The invoice demand formula re-reserves the
+        // freed unit for the same still-approved invoice.
+        const returned = await postAction(installation.id, "return", {
+            items: [{ itemId, quantity: 1 }],
+        });
+        expect(returned.status).toBe(200);
+        expect(returned.body.items[0]).toMatchObject({
+            releasedQty: 4,
+            consumedQty: 2,
+            returnedQty: 1,
+            outstandingReleased: 1,
+        });
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 5,
+            reserved: 4,
+        });
+
+        // Damage the last outstanding unit. Invoice-backed damage deducts both
+        // on-hand and reserved stock and records the reason.
+        const damaged = await postAction(installation.id, "damage", {
+            items: [
+                {
+                    itemId,
+                    quantity: 1,
+                    reason: "  T32 cracked panel  ",
+                },
+            ],
+        });
+        expect(damaged.status).toBe(200);
+        expect(damaged.body.items[0]).toMatchObject({
+            releasedQty: 4,
+            consumedQty: 2,
+            returnedQty: 1,
+            damagedQty: 1,
+            outstandingReleased: 0,
+        });
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 4,
+            reserved: 4,
+        });
+
+        // Completion deducts only the two units actually installed.
+        const completed = await postAction(installation.id, "complete", {});
+        expect(completed.status).toBe(200);
+        expect(completed.body).toMatchObject({
+            status: "COMPLETED",
+            completedAt: expect.any(String),
+        });
+        expect(completed.body.items[0]).toMatchObject({
+            releasedQty: 4,
+            consumedQty: 2,
+            returnedQty: 1,
+            damagedQty: 1,
+            outstandingReleased: 0,
+        });
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 2,
+            reserved: 2,
+        });
+
+        expect(completed.body.warranties).toHaveLength(1);
+        expect(completed.body.warranties[0]).toMatchObject({
+            installationId: installation.id,
+            installationItemId: itemId,
+            productId: panel.id,
+            quantity: 2,
+            durationMonths: 12,
+        });
+        expect(completed.body.warranties[0].startDate).toBe(
+            completed.body.completedAt,
+        );
+
+        // The invoice retains the history and has no remaining demand.
+        const invoiceAfter = await agent.get(`/api/invoices/${invoice.id}`);
+        expect(invoiceAfter.body.items[0]).toMatchObject({
+            reservedQty: 2,
+            consumedQty: 2,
+            returnedQty: 1,
+            damagedQty: 1,
+            remainingDemand: 0,
+            hasShortage: false,
+        });
+
+        // Ledger evidence: one RELEASE, one RETURN, one DAMAGE, and the
+        // completion CONSUME. The consume action alone writes no movement.
+        const movements = await prisma.inventoryMovement.findMany({
+            where: {
+                referenceType: "INSTALLATION",
+                referenceId: installation.id,
+            },
+            orderBy: { id: "asc" },
+        });
+        expect(
+            movements.map((movement) => ({
+                type: movement.type,
+                quantity: movement.quantity,
+                reason: movement.reason,
+            })),
+        ).toEqual([
+            { type: "RELEASE", quantity: 4, reason: expect.any(String) },
+            {
+                type: "RETURN",
+                quantity: 1,
+                reason: "Returned undamaged stock from installation INS-0001",
+            },
+            {
+                type: "DAMAGE",
+                quantity: 1,
+                reason: "T32 cracked panel",
+            },
+            {
+                type: "CONSUME",
+                quantity: 2,
+                reason: "Consumed on completion of installation INS-0001",
+            },
+        ]);
+
+        // Activity evidence: stock actions, the recorded consume, completion,
+        // and the generated warranty count.
+        const activityByType = await prisma.activity.groupBy({
+            by: ["type"],
+            where: { entityType: "Installation", entityId: installation.id },
+            _count: { _all: true },
+        });
+        const activityCounts = Object.fromEntries(
+            activityByType.map((row) => [row.type, row._count._all]),
+        );
+        expect(activityCounts).toMatchObject({
+            INSTALLATION_CREATED: 1,
+            INSTALLATION_STATUS_CHANGED: 2,
+            INVENTORY_RELEASE: 1,
+            INVENTORY_RETURN: 1,
+            INVENTORY_DAMAGE: 1,
+            INVENTORY_DEDUCTION: 2,
+            INSTALLATION_COMPLETED: 1,
+        });
+
+        const completedActivity = await prisma.activity.findFirst({
+            where: {
+                type: "INSTALLATION_COMPLETED",
+                entityId: installation.id,
+            },
+        });
+        expect(completedActivity?.metadata).toMatchObject({
+            warrantyCount: 1,
+            deductedQuantity: 2,
+        });
+
+        // Repeating terminal actions cannot duplicate warranties or movements.
+        expect(
+            (await postAction(installation.id, "complete", {})).status,
+        ).toBe(409);
+        expect(
+            (await postAction(installation.id, "cancel", {})).status,
+        ).toBe(409);
+        expect(await prisma.warranty.count()).toBe(1);
+    });
+
+    it("cancels an in-progress installation, deducting consumption and returning usable units", async () => {
+        const customer = await createCustomer();
+        const panel = await createProduct({
+            name: "T32 Cancel Panel",
+            sku: "PANEL-T32-CANCEL",
+            onHand: 5,
+            defaultWarrantyMonths: 12,
+        });
+
+        const invoice = await createApprovedInvoice(customer.id, [
+            { productId: panel.id, quantity: 4 },
+        ]);
+
+        const installation = await createInstallation({
+            customerId: customer.id,
+            invoiceId: invoice.id,
+            items: [
+                { invoiceItemId: invoice.items[0].id, quantity: 4 },
+            ],
+        });
+        const itemId = installation.items[0].id;
+
+        await moveToInProgress(installation.id);
+        await postAction(installation.id, "release", {
+            items: [{ itemId, quantity: 4 }],
+        }).expect(200);
+        await postAction(installation.id, "consume", {
+            items: [{ itemId, quantity: 2 }],
+        }).expect(200);
+
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 5,
+            reserved: 4,
+        });
+
+        const cancelled = await postAction(installation.id, "cancel", {
+            reason: "  T32 customer postponed  ",
+        });
+        expect(cancelled.status).toBe(200);
+        expect(cancelled.body.status).toBe("CANCELLED");
+        expect(cancelled.body.items[0]).toMatchObject({
+            releasedQty: 4,
+            consumedQty: 2,
+            returnedQty: 2,
+            damagedQty: 0,
+            outstandingReleased: 0,
+        });
+
+        // Two consumed units stay installed and are deducted; two usable units
+        // are returned to availability and then re-reserved for the invoice.
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 3,
+            reserved: 2,
+        });
+
+        const invoiceAfter = await agent.get(`/api/invoices/${invoice.id}`);
+        expect(invoiceAfter.body.items[0]).toMatchObject({
+            reservedQty: 2,
+            consumedQty: 2,
+            returnedQty: 2,
+            damagedQty: 0,
+            remainingDemand: 0,
+        });
+
+        const movements = await prisma.inventoryMovement.findMany({
+            where: {
+                referenceType: "INSTALLATION",
+                referenceId: installation.id,
+            },
+            orderBy: { id: "asc" },
+        });
+        expect(
+            movements.map((movement) => ({
+                type: movement.type,
+                quantity: movement.quantity,
+            })),
+        ).toEqual([
+            { type: "RELEASE", quantity: 4 },
+            { type: "CONSUME", quantity: 2 },
+            { type: "RETURN", quantity: 2 },
+        ]);
+
+        const cancelActivity = await prisma.activity.findFirst({
+            where: {
+                type: "INSTALLATION_CANCELLED",
+                entityId: installation.id,
+            },
+        });
+        expect(cancelActivity?.metadata).toMatchObject({
+            reason: "T32 customer postponed",
+            deducted: [{ itemId, productId: panel.id, quantity: 2 }],
+            returned: [
+                {
+                    itemId,
+                    productId: panel.id,
+                    quantity: 2,
+                    standalone: false,
+                },
+            ],
+        });
+        expect(await prisma.warranty.count()).toBe(0);
+
+        // Cancellation is terminal and cannot be repeated or completed.
+        expect(
+            (await postAction(installation.id, "cancel", {})).status,
+        ).toBe(409);
+        expect(
+            (await postAction(installation.id, "complete", {})).status,
+        ).toBe(409);
+    });
+});
+
 // T30: completion applies physical deductions for invoice-backed consumption,
 // creates one warranty per consumed line, and enforces the completion guards.
 // Cancellation reconciliation is covered by the lifecycle cases above.
