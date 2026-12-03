@@ -11,6 +11,8 @@ import inventoryRoutes from "./modules/inventory/inventory.routes.js";
 import invoiceRoutes from "./modules/invoices/invoices.routes.js";
 import productRoutes from "./modules/products/products.routes.js";
 import quotationRoutes from "./modules/quotations/quotations.routes.js";
+import alertRoutes from "./modules/warranties/alerts.routes.js";
+import warrantyRoutes from "./modules/warranties/warranties.routes.js";
 import {
     createErrorHandler,
     notFoundHandler,
@@ -65,6 +67,8 @@ export function createApp({ config = getConfig(), store } = {}) {
     app.use("/api/quotations", quotationRoutes);
     app.use("/api/invoices", invoiceRoutes);
     app.use("/api/installations", installationRoutes);
+    app.use("/api/warranties", warrantyRoutes);
+    app.use("/api/alerts", alertRoutes);
 
     app.use(notFoundHandler);
     app.use(createErrorHandler({ isProduction: config.isProduction }));

@@ -2,6 +2,21 @@ import "dotenv/config";
 
 const DEFAULT_PORT = 3000;
 const DEFAULT_CLIENT_ORIGIN = "http://localhost:5173";
+export const DEFAULT_WARRANTY_ALERT_DAYS = 30;
+
+function parseWarrantyAlertDays(value) {
+    if (value === undefined || value === null || value === "") {
+        return DEFAULT_WARRANTY_ALERT_DAYS;
+    }
+
+    const parsed = Number(value);
+
+    if (!Number.isInteger(parsed) || parsed < 0) {
+        return DEFAULT_WARRANTY_ALERT_DAYS;
+    }
+
+    return parsed;
+}
 
 /**
  * Read runtime configuration from the environment.
@@ -19,6 +34,7 @@ export function getConfig(env = process.env) {
         databaseUrl: env.DATABASE_URL,
         sessionSecret: env.SESSION_SECRET,
         clientOrigin: env.CLIENT_ORIGIN || DEFAULT_CLIENT_ORIGIN,
+        warrantyAlertDays: parseWarrantyAlertDays(env.WARRANTY_ALERT_DAYS),
     };
 }
 
