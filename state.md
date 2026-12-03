@@ -28,7 +28,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M5 — Invoices** — complete (T23–T27 complete).
 
-**M6 — Installations** — in progress (T28 and T29 complete; T30–T32 implementation is already present in the repository from prior commits, pending formal ledger verification).
+**M6 — Installations** — in progress (T28–T30 complete; T31–T32 implementation is already present in the repository from prior commits, pending formal ledger verification).
 
 ## Current development status
 
@@ -62,8 +62,9 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T27` is complete: the invoice slice was verified end to end against real PostgreSQL through a committed API workflow test and a headless-Brave run of the live UI. Quotation conversion, FIFO approval with partial reservations and shortages, stock receipt reallocation, idempotent manual allocation, voiding with preserved history, movement/activity evidence, yearly numbering, and PDF output all passed. Evidence is in `docs/verification/T27-invoices.md`.
 - `T28` is complete: the installation module provides authenticated create/list/get/update, invoice-backed and standalone planned lines, forward-only status transitions, `INS-0001` numbering with an advisory lock, and `INSTALLATION_CREATED`/`INSTALLATION_STATUS_CHANGED` activity events. Unit and disposable-PostgreSQL E2E coverage pass.
 - `T29` is complete: authenticated release/consume/return/damage endpoints implement the documented line-type effects, quantity guards, ledger movements, activity events, and post-return/damage reallocation. Invoice-backed release is audit-only; standalone release deducts `onHand`; consume records actuals; invoice-backed return releases the reservation and re-runs allocation; standalone return restores `onHand` and re-runs allocation; invoice-backed damage deducts `onHand`/`reserved` and requires a reason; standalone damage writes off already-released units without a second deduction. Unit and disposable-PostgreSQL E2E coverage pass.
-- The repository also already contains T30–T32 implementation (completion/warranties, installation UI, and E2E coverage) from prior commits; those tickets remain unrecorded until their own acceptance checks are completed.
-- Next ticket: `T30` (installation completion and warranty creation); M6 is in progress.
+- `T30` is complete: installation completion requires `IN_PROGRESS` and zero outstanding released stock, applies invoice-backed `CONSUME` deductions for actual installed quantities, sets `completedAt`, and creates one default-duration warranty per consumed line; cancellation deducts recorded consumption, returns usable released units, re-runs allocation, and records activity. Unit and disposable-PostgreSQL E2E coverage pass.
+- The repository also already contains T31–T32 implementation (installation UI and E2E coverage) from prior commits; those tickets remain unrecorded until their own acceptance checks are completed.
+- Next ticket: `T31` (installation frontend); M6 is in progress.
 
 ## Status legend
 
@@ -687,7 +688,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The disposable PostgreSQL cluster was stopped and removed after verification; the development database was not touched.
 
 **Notes / decisions:**
-- T28 was implemented together with the downstream installation work in earlier commits; this entry records the verified T28 scope only. T29–T32 remain unrecorded in the ledger until their own acceptance checks are completed.
+- T28 was implemented together with the downstream installation work in earlier commits; this entry records the verified T28 scope only. T31–T32 remain unrecorded in the ledger until their own acceptance checks are completed.
 - Invoice-backed creation requires the invoice's customer to match and rejects `VOID` invoices; it does not require the invoice to be approved, matching the API contract's only stated status restriction.
 - `PATCH` is the only status-mutating route up to `IN_PROGRESS`; completion and cancellation remain dedicated endpoints so inventory reconciliation cannot be bypassed.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
@@ -710,6 +711,30 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **Notes / decisions:**
 - The T29 implementation matches the explicit demand formula in `docs/03-business-rules.md` §2: `max(0, quantity - consumedQty - reservedQty)`. Because `returnedQty` is not subtracted from demand, an invoice-backed return releases the reservation and then the allocator may immediately re-reserve the freed unit for the same still-approved invoice. The net `reserved` counter can therefore remain unchanged while demand exists; the release and reallocation are still applied and observable in the ledger. This is recorded as an observation, not a new blocker, because the behavior follows the documented formula.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
+
+### T30 — Installation completion and warranty creation
+
+**Completed:** 2026-12-03
+
+**Verification:**
+- The completion/warranty implementation in `server/src/modules/installations/` and `server/src/modules/warranties/` was already present from prior commits; no application code changes were required.
+- `POST /api/installations/:id/complete` requires `IN_PROGRESS` status and zero `outstandingReleased` on every line, returning `409 INVALID_STATE` otherwise and leaving the installation, stock, warranties, and activity untouched.
+- Completion claims `COMPLETED` with a guarded `updateMany`, sets `completedAt`, applies `CONSUME` movements only for invoice-backed consumed quantities (`onHand -= q`, `reserved -= q`, `invoiceItem.reservedQty -= q`, `invoiceItem.consumedQty += q`), and leaves standalone lines untouched because their stock was already deducted at release. Zero-consumed lines are skipped.
+- `warrantiesService.createForInstallation(tx, installation, completedAt)` creates exactly one warranty per consumed line using `product.defaultWarrantyMonths`, `startDate = completedAt`, and calendar-month expiry with month-end clamping. The completion response re-reads the installation with warranties, so the generated warranties are exposed.
+- `POST /api/installations/:id/cancel` accepts an optional reason, claims `CANCELLED` from any active status, applies `CONSUME` for invoice-backed consumed quantities, returns the remaining `outstandingReleased` units through `RETURN`, leaves standalone consumption already deducted at release, re-runs allocation for restored availability, and records `INSTALLATION_CANCELLED` with the reason and reconciliation details.
+- Completion and cancellation each run in one transaction with optimistic guards; a second completion or cancellation returns `409 INVALID_STATE` and cannot duplicate warranties or movements. Completion writes `INSTALLATION_COMPLETED` (plus an `INVENTORY_DEDUCTION` event when invoice-backed units are deducted); cancellation writes `INSTALLATION_CANCELLED`.
+- Added two E2E cases to `server/tests/installations.e2e.test.js`: a two-line invoice-backed completion proving per-line deductions, two warranties with matching quantities and durations, invoice-item aggregates, two `CONSUME` movements, and the completion activity; and a guard case proving completion is blocked from `PENDING`/`SCHEDULED` and while released stock is outstanding, then succeeds after consumption.
+- Extended the installation auth test to cover `/complete` and `/cancel`, so every installation route returns `401` unauthenticated.
+- `server/tests/installations.unit.test.js` covers warranty date math (including month-end clamping), duration validation, and the completion warranty payload.
+- `server`: `npm run lint` passed (using the pre-existing root ESLint resolution workaround); `npm test` passed (30 files, 563 tests). Targeted installation suites passed (2 files, 50 tests).
+- The suite ran against a disposable embedded PostgreSQL 19.0 instance on `127.0.0.1:55432`; it was stopped and removed afterwards. The development database was not touched.
+- No client files changed, so the client suite and build were not required for this backend-only ticket.
+
+**Notes / decisions:**
+- Completion is status-gated to `IN_PROGRESS` per the API contract, in addition to the `outstandingReleased = 0` guard. Repeating a terminal action returns `409 INVALID_STATE` rather than a success; this is treated as idempotent in effect because no second deduction, movement, or warranty is written.
+- Invoice-backed completion deducts only `consumedQty`; standalone completion only finalizes consumption and creates warranties because `onHand` was already reduced at standalone release.
+- Warranty start defaults to `completedAt`; owner start/duration overrides remain T33 scope.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced.
 
 ## In-progress tickets
@@ -779,7 +804,7 @@ None.
 |---|---|---|
 | T28 | Installation creation and status API | `[x]` |
 | T29 | Release, consume, return, and damage API | `[x]` |
-| T30 | Installation completion and warranty creation | `[ ]` |
+| T30 | Installation completion and warranty creation | `[x]` |
 | T31 | Installation frontend | `[ ]` |
 | T32 | Installation end-to-end verification | `[ ]` |
 
@@ -869,7 +894,7 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T29` are complete; M1, M2, M3, M4, and M5 are closed. Start with `T30` (installation completion and warranty creation); M6 is in progress. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T30` are complete; M1, M2, M3, M4, and M5 are closed. Start with `T31` (installation frontend); M6 is in progress. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -912,3 +937,4 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 | 2026-12-03 | Completed `T27`: added a committed invoice API E2E workflow test covering conversion, FIFO approval with partial reservations and shortages, stock receipt reallocation, idempotent manual allocation, and voiding with retained history. Verified the live UI through headless Brave against real PostgreSQL with 24 checks covering conversion, approval, shortage display, inventory receipt, cleared shortage, manual reallocation, reasoned void, ledger/activity evidence, PDF output, list status, and responsive layout. Server lint and all 513 tests pass; client lint, all 63 tests, and the production build pass. Added `docs/verification/T27-invoices.md` and closed M5. |
 | 2026-12-03 | Completed `T28`: verified the existing installation creation/status API implementation, including invoice-backed and standalone creation, forward-only status transitions, `INS-0001` numbering, list/detail/pagination/auth, and creation/status activity events. No application code changes were required because the implementation was already present. Server lint and 558 tests pass (one parallel cleanup-hook timeout passed on rerun); client lint and 74 tests pass with a single worker. M6 is in progress; T29 is next. |
 | 2026-12-03 | Completed `T29`: verified the existing release/consume/return/damage API implementation for invoice-backed and standalone lines, including audit-only versus physical release, consume actuals, reservation release and reallocation, standalone `onHand` restoration, reasoned damage without double deduction, over-quantity `409` guards, transaction rollback, and activity/ledger evidence. Added three focused E2E cases and auth coverage for all four action routes; no application code changes were required. Server lint and all 561 tests pass. M6 is in progress; T30 is next. |
+| 2026-12-03 | Completed `T30`: verified the existing completion/cancellation and warranty-creation implementation. Completion requires `IN_PROGRESS` and zero outstanding released stock, applies invoice-backed `CONSUME` deductions, sets `completedAt`, and creates one default-duration warranty per consumed line; cancellation deducts recorded consumption, returns usable released units, re-runs allocation, and records activity. Added two E2E cases (multi-line warranty creation and completion guards) plus auth coverage for complete/cancel; no application code changes were required. Server lint and all 563 tests pass. M6 is in progress; T31 is next. |

@@ -432,6 +432,14 @@ describe("installation creation and status workflow", () => {
             .post("/api/installations/1/damage")
             .send({ items: [{ itemId: 1, quantity: 1, reason: "Broken" }] })
             .expect(401);
+        await request(app)
+            .post("/api/installations/1/complete")
+            .send({})
+            .expect(401);
+        await request(app)
+            .post("/api/installations/1/cancel")
+            .send({ reason: "Unauthorized" })
+            .expect(401);
     });
 });
 
@@ -1173,5 +1181,185 @@ describe("installation stock action guards and ledger evidence", () => {
             }),
         ).toBe(0);
         expect(await storedProduct(panel.id)).toMatchObject({ onHand: 3 });
+    });
+});
+
+// T30: completion applies physical deductions for invoice-backed consumption,
+// creates one warranty per consumed line, and enforces the completion guards.
+// Cancellation reconciliation is covered by the lifecycle cases above.
+describe("installation completion and warranty creation", () => {
+    it("creates one warranty per consumed line with matching quantities", async () => {
+        const customer = await createCustomer();
+        const panel = await createProduct({
+            name: "Panel",
+            sku: "PANEL-T30",
+            onHand: 4,
+            defaultWarrantyMonths: 12,
+        });
+        const inverter = await createProduct({
+            name: "Inverter",
+            sku: "INVERTER-T30",
+            onHand: 3,
+            defaultWarrantyMonths: 24,
+        });
+
+        const invoice = await createApprovedInvoice(customer.id, [
+            { productId: panel.id, quantity: 2 },
+            { productId: inverter.id, quantity: 1 },
+        ]);
+
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 4,
+            reserved: 2,
+        });
+        expect(await storedProduct(inverter.id)).toMatchObject({
+            onHand: 3,
+            reserved: 1,
+        });
+
+        const installation = await createInstallation({
+            customerId: customer.id,
+            invoiceId: invoice.id,
+            items: [
+                { invoiceItemId: invoice.items[0].id, quantity: 2 },
+                { invoiceItemId: invoice.items[1].id, quantity: 1 },
+            ],
+        });
+
+        await moveToInProgress(installation.id);
+
+        const actionItems = installation.items.map((item) => ({
+            itemId: item.id,
+            quantity: item.quantity,
+        }));
+
+        await postAction(installation.id, "release", {
+            items: actionItems,
+        }).expect(200);
+        await postAction(installation.id, "consume", {
+            items: actionItems,
+        }).expect(200);
+
+        const completed = await postAction(installation.id, "complete", {});
+        expect(completed.status).toBe(200);
+        expect(completed.body.status).toBe("COMPLETED");
+
+        // Only the consumed quantities are deducted, once per invoice-backed
+        // line.
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 2,
+            reserved: 0,
+        });
+        expect(await storedProduct(inverter.id)).toMatchObject({
+            onHand: 2,
+            reserved: 0,
+        });
+
+        expect(completed.body.warranties).toHaveLength(2);
+
+        const warrantyByProduct = new Map(
+            completed.body.warranties.map((warranty) => [
+                warranty.productId,
+                warranty,
+            ]),
+        );
+
+        expect(warrantyByProduct.get(panel.id)).toMatchObject({
+            quantity: 2,
+            durationMonths: 12,
+        });
+        expect(warrantyByProduct.get(inverter.id)).toMatchObject({
+            quantity: 1,
+            durationMonths: 24,
+        });
+
+        for (const warranty of completed.body.warranties) {
+            expect(warranty.startDate).toBe(completed.body.completedAt);
+            expect(new Date(warranty.expiresAt).getTime()).toBeGreaterThan(
+                new Date(warranty.startDate).getTime(),
+            );
+        }
+
+        const invoiceAfter = await agent.get(`/api/invoices/${invoice.id}`);
+        expect(invoiceAfter.body.items).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    productId: panel.id,
+                    reservedQty: 0,
+                    consumedQty: 2,
+                }),
+                expect.objectContaining({
+                    productId: inverter.id,
+                    reservedQty: 0,
+                    consumedQty: 1,
+                }),
+            ]),
+        );
+
+        expect(
+            await prisma.inventoryMovement.count({
+                where: {
+                    type: "CONSUME",
+                    referenceType: "INSTALLATION",
+                    referenceId: installation.id,
+                },
+            }),
+        ).toBe(2);
+        expect(
+            await prisma.activity.count({
+                where: {
+                    type: "INSTALLATION_COMPLETED",
+                    entityId: installation.id,
+                },
+            }),
+        ).toBe(1);
+    });
+
+    it("blocks completion outside in-progress status or with outstanding released stock", async () => {
+        const customer = await createCustomer();
+        const panel = await createProduct({ onHand: 2 });
+
+        const installation = await createInstallation({
+            customerId: customer.id,
+            items: [{ productId: panel.id, quantity: 1 }],
+        });
+
+        const pending = await postAction(installation.id, "complete", {});
+        expect(pending.status).toBe(409);
+        expect(pending.body.error.code).toBe("INVALID_STATE");
+        expect(await prisma.warranty.count()).toBe(0);
+
+        await patchInstallation(installation.id, {
+            status: "SCHEDULED",
+        }).expect(200);
+        expect(
+            (await postAction(installation.id, "complete", {})).status,
+        ).toBe(409);
+
+        await patchInstallation(installation.id, {
+            status: "IN_PROGRESS",
+        }).expect(200);
+
+        await postAction(installation.id, "release", {
+            items: [{ itemId: installation.items[0].id, quantity: 1 }],
+        }).expect(200);
+
+        const outstanding = await postAction(installation.id, "complete", {});
+        expect(outstanding.status).toBe(409);
+        expect(outstanding.body.error.code).toBe("INVALID_STATE");
+        expect(await prisma.warranty.count()).toBe(0);
+        expect(await storedProduct(panel.id)).toMatchObject({
+            onHand: 1,
+            reserved: 0,
+        });
+
+        await postAction(installation.id, "consume", {
+            items: [{ itemId: installation.items[0].id, quantity: 1 }],
+        }).expect(200);
+
+        const completed = await postAction(installation.id, "complete", {});
+        expect(completed.status).toBe(200);
+        expect(completed.body.status).toBe("COMPLETED");
+        expect(completed.body.warranties).toHaveLength(1);
     });
 });
