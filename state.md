@@ -34,7 +34,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M8 — Dashboard & Alerts** — complete (T36–T38 complete; payments remain out of scope).
 
-**M9 — Hardening & Delivery** — in progress (T41–T43 pending).
+**M9 — Hardening & Delivery** — in progress (T42–T43 pending).
 
 ## Current development status
 
@@ -78,7 +78,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T38` is complete: the dashboard and alert slice was verified end to end against real PostgreSQL through the committed `server/tests/dashboard.e2e.test.js` workflow and a 25-check headless-Brave run of the live UI. A real installation workflow produced low stock and both an expiring-soon and an expired warranty; the dashboard valuation and every count agreed with the inventory, installation, quotation, invoice, and warranty modules; the summary cards, alert panels, topbar badge, activity feed, and links all worked in the browser. Evidence is in `docs/verification/T38-dashboard-alerts.md`.
 - `T39` is complete: the cross-module business workflow was verified end to end against real PostgreSQL through the committed `server/tests/workflow.e2e.test.js` suite and a 40-check headless-Brave run of the live UI. A single workflow created products and a customer, received stock, created/approved a quotation, converted and approved the invoice with FIFO reservation, ran an invoice-backed installation through release, partial consume, return, damage, and completion, generated and overrode warranties, and then verified low-stock and warranty alerts, the movement ledger, invoice history, dashboard counts, and the activity feed. Evidence is in `docs/verification/T39-cross-module-workflow.md`.
 - `T40` is complete: the security, validation, and error audit verified all 47 protected routes against a 401 Supertest matrix, confirmed only login and the health probe are public, exercised server-side validation and the standard error shape across every module, scanned responses for password hashes and configuration secrets, and reviewed CORS, cookie, trust-proxy, and PostgreSQL session-store settings. Four hardening gaps were fixed: pagination overflow now returns `400`, oversized bodies map to `413 VALIDATION_ERROR`, `413`/`415` have documented error codes, and logout clears the production session cookie with matching `HttpOnly`/`SameSite`/`Secure` attributes. Evidence is in `docs/verification/T40-security-validation.md`.
-- Next ticket: `T41` (data integrity and performance review); M9 remains in progress. Payment activity remains out of scope (`BLK-01` resolved).
+- `T41` is complete: the data-integrity and performance review added indexes for every documented list filter/ordering, proved dashboard/list/PDF query counts stay constant as data grows (no N+1), re-audited transaction boundaries, and added stock/installation counter invariant tests plus a ledger replay. Evidence is in `docs/verification/T41-data-integrity-performance.md`.
+- Next ticket: `T42` (deployment configuration and runbook); M9 remains in progress. Payment activity remains out of scope (`BLK-01` resolved).
 
 ## Status legend
 
@@ -991,6 +992,26 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The production error handler logs unexpected `500` errors server-side but never returns their message, stack, or request body. No application log statement prints passwords, password hashes, session secrets, or database credentials.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced. M9 remains in progress and T41 is next.
 
+### T41 — Data integrity and performance review
+
+**Completed:** 2026-12-04
+
+**Verification:**
+- Added `server/prisma/migrations/20261204115822_t41_data_integrity_indexes` and matching `schema.prisma` indexes for every documented list filter and ordering: customer/status + `createdAt` composites on quotations, invoices, and installations; `createdAt` ordering indexes; `Invoice(quotationId)` and `Installation(invoiceId)`; product-name and low-stock-threshold indexes; product indexes on quotation/invoice/installation items; `InventoryMovement(type, createdAt)` and `(createdAt)`; `Warranty(productId, expiresAt)`, `(installationId)`, and `(installationItemId)`. `prisma validate` passes and `migrate deploy` applies the new migration on a fresh database.
+- Added `server/tests/integrity.performance.test.js` (3 tests), which provisions a throwaway PostgreSQL database. It asserts every new index exists in `pg_indexes`; measures real Prisma query events for the dashboard, product/invoice/installation lists, and invoice PDF at 1 row and at 31 rows plus a 30-line invoice, proving the counts are identical and bounded; and drives a mixed API workflow (stock in, quotation, invoice approval, release, consume, return, damage, complete) before asserting stock, invoice-line, installation-line, and ledger-replay invariants directly against the database.
+- N+1 review: the dashboard is a fixed five-query `$transaction` plus one activity query; all lists use count + page queries with batched `include` relations; PDF rendering uses already-loaded document data and `pdfService` has no Prisma access. No per-row queries remain.
+- Pagination review: every list uses `parsePagination` (default 20, max 100, overflow `400`); `shortage` and `lowStock` are derived before slicing so `items` and `total` stay consistent.
+- Transaction review: inventory receipt/adjustment/allocation, quotation create/update/approve/reject/convert, invoice approve/void/convert, installation create/patch/release/consume/return/damage/complete/cancel, and warranty creation/override all run in one Prisma transaction with their activity rows. `applyMovement` requires a transaction client and guards counters optimistically.
+- `server`: `node node_modules/vitest/vitest.mjs run --maxWorkers=1` passed (40 files, 757 tests); `eslint .` passed.
+- `client`: unchanged for this ticket; no client source, test, or build impact.
+- Full review notes and the acceptance mapping are in `docs/verification/T41-data-integrity-performance.md`.
+
+**Notes / decisions:**
+- `shortage` and `lowStock` filters are derived from several counters, so Prisma cannot express them as a `where` clause; those two list variants filter in memory before pagination. This is a deliberate MVP trade-off, not an N+1, and is documented in the verification record.
+- Prisma `contains` searches use `LIKE '%term%'`, which a B-tree index cannot serve; the new indexes support ordering and exact/range filters. Catalogue search remains a bounded scan at MVP volumes.
+- `server/lib/prisma.js` enables Prisma `query` log events for the test suite. They are inert without a listener and never log SQL or parameters in the running application.
+- No specification files were modified, and no new blockers or ambiguities were introduced. M9 remains in progress and T42 is next.
+
 ## In-progress tickets
 
 None.
@@ -1084,7 +1105,7 @@ None.
 |---|---|---|
 | T39 | Cross-module business workflow E2E | `[x]` |
 | T40 | Security, validation, and error audit | `[x]` |
-| T41 | Data integrity and performance review | `[ ]` |
+| T41 | Data integrity and performance review | `[x]` |
 | T42 | Deployment configuration and runbook | `[ ]` |
 | T43 | Final acceptance verification | `[ ]` |
 
@@ -1148,7 +1169,7 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T40` are complete; M1, M2, M3, M4, M5, M6, M7, and M8 are closed and M9 is in progress. Start with `T41` (data integrity and performance review); the dashboard is live at `/` against `GET /api/dashboard/summary`, `/api/products`, `/api/inventory/alerts`, and `/api/alerts/warranties` and was verified end to end in `T38`. The cross-module workflow was verified end to end in `T39`, and the security/validation/error audit in `T40` verified every protected route, the error contract, and production configuration. The T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34/T35-verified client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`-`T41` are complete; M1, M2, M3, M4, M5, M6, M7, and M8 are closed and M9 is in progress. Start with `T42` (deployment configuration and runbook); the dashboard is live at `/` against `GET /api/dashboard/summary`, `/api/products`, `/api/inventory/alerts`, and `/api/alerts/warranties` and was verified end to end in `T38`. The cross-module workflow was verified end to end in `T39`, the security/validation/error audit in `T40` verified every protected route, the error contract, and production configuration, and `T41` added the list/query indexes plus N+1, pagination, transaction, and counter-invariant coverage. The T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34/T35-verified client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -1202,3 +1223,4 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 | 2026-12-04 | Completed `T38`: added a committed dashboard E2E workflow test that drives real invoices, installations, completion-generated warranties, owner expiry overrides, a shortage invoice, and open quotations, then proves the dashboard valuation and every count agree with the inventory, installation, quotation, invoice, and warranty modules. Verified the alert badge contract, activity ordering/payment exclusion, and auth. Server lint and all 641 tests pass (single-worker); client lint, all 91 tests, and the production build pass; a 25-check headless-Brave run verified the live cards, alert panels, topbar badge, activity feed, links, and responsive layout. Added `docs/verification/T38-dashboard-alerts.md` and closed M8; T39 is next. |
 | 2026-12-04 | Completed `T39`: added a committed cross-module workflow E2E test that creates products/customer, receives stock, approves and converts a quotation, approves the invoice with FIFO reservation, runs an invoice-backed installation through release/partial consume/return/damage/completion, generates and overrides warranties, and verifies the movement ledger, invoice history, alerts, dashboard counts, and activity feed without manual database edits. Server lint and all 643 tests pass (single-worker); client lint, all 91 tests, and the production build pass; a 40-check headless-Brave run verified the same workflow through the live UI. Added `docs/verification/T39-cross-module-workflow.md`; T40 is next. |
 | 2026-12-04 | Completed `T40`: audited every protected route with a 47-route unauthenticated Supertest matrix, confirmed only login and the health probe are public, exercised server-side validation and the standard error shape across every module, scanned responses for password hashes and configuration secrets, and reviewed CORS, cookie, trust-proxy, and PostgreSQL session-store settings. Fixed pagination overflow (`400` instead of a possible driver `500`), mapped oversized bodies to `413 VALIDATION_ERROR`, added documented `413`/`415` codes, and made logout clear the production cookie with matching `HttpOnly`/`SameSite`/`Secure` attributes. Added 111 security tests. Server lint and all 754 tests pass (single-worker); client lint, all 91 tests, and the production build pass. Added `docs/verification/T40-security-validation.md`; T41 is next. |
+| 2026-12-04 | Completed `T41`: reviewed indexes, query patterns, transaction boundaries, pagination, and invariants. Added migration `20261204115822_t41_data_integrity_indexes` with 21 indexes for documented list filters/orderings (customer/status + `createdAt` composites, relation lookups, product-name/low-stock, movement type/date, warranty product/expiry) and updated `schema.prisma`. Added `server/tests/integrity.performance.test.js` (3 tests) proving dashboard/list/PDF query counts stay constant from 1 to 31 rows and a 30-line invoice, asserting every new index exists, and verifying stock/invoice/installation counter invariants plus ledger replay after a mixed release/consume/return/damage/completion workflow. Enabled inert Prisma query events for measurement. Server lint and all 757 tests pass (single-worker); client unchanged. Added `docs/verification/T41-data-integrity-performance.md`; T42 is next. |
