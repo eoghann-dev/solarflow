@@ -3,10 +3,18 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
+    "start:production": "npm run db:migrate && npm run db:seed && npm start",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:seed": "npm run seed",
     "seed": "node scripts/seed-admin.js",
+    "smoke:deployment": "node scripts/deployment-smoke.js",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest"

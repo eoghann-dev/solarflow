@@ -136,6 +136,25 @@ npm run seed
 
 Re-running the seed is safe: an existing username is skipped and its password is not changed.
 
+### Deployment
+
+Production runs on Render: the React client as a static site, the Express API as a Node web service, and PostgreSQL as a managed database. The blueprint lives in [`render.yaml`](render.yaml), and the full release, smoke-test, secret, and rollback procedures are in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
+The API start sequence is:
+
+```text
+install dependencies -> prisma generate -> prisma migrate deploy -> npm run seed -> npm start
+```
+
+`npm run start:production` performs the migration, idempotent seed, and start steps. After a deploy, run the smoke check from `server/`:
+
+```bash
+SMOKE_BASE_URL=https://solarflow-api.onrender.com \
+ADMIN_USERNAME=admin \
+ADMIN_PASSWORD='<admin password>' \
+npm run smoke:deployment
+```
+
 ### Running the Application
 
 Start the frontend and backend using the development scripts configured in their respective `package.json` files.

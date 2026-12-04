@@ -34,7 +34,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M8 — Dashboard & Alerts** — complete (T36–T38 complete; payments remain out of scope).
 
-**M9 — Hardening & Delivery** — in progress (T42–T43 pending).
+**M9 — Hardening & Delivery** — in progress (T42 complete, T43 pending).
 
 ## Current development status
 
@@ -79,7 +79,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T39` is complete: the cross-module business workflow was verified end to end against real PostgreSQL through the committed `server/tests/workflow.e2e.test.js` suite and a 40-check headless-Brave run of the live UI. A single workflow created products and a customer, received stock, created/approved a quotation, converted and approved the invoice with FIFO reservation, ran an invoice-backed installation through release, partial consume, return, damage, and completion, generated and overrode warranties, and then verified low-stock and warranty alerts, the movement ledger, invoice history, dashboard counts, and the activity feed. Evidence is in `docs/verification/T39-cross-module-workflow.md`.
 - `T40` is complete: the security, validation, and error audit verified all 47 protected routes against a 401 Supertest matrix, confirmed only login and the health probe are public, exercised server-side validation and the standard error shape across every module, scanned responses for password hashes and configuration secrets, and reviewed CORS, cookie, trust-proxy, and PostgreSQL session-store settings. Four hardening gaps were fixed: pagination overflow now returns `400`, oversized bodies map to `413 VALIDATION_ERROR`, `413`/`415` have documented error codes, and logout clears the production session cookie with matching `HttpOnly`/`SameSite`/`Secure` attributes. Evidence is in `docs/verification/T40-security-validation.md`.
 - `T41` is complete: the data-integrity and performance review added indexes for every documented list filter/ordering, proved dashboard/list/PDF query counts stay constant as data grows (no N+1), re-audited transaction boundaries, and added stock/installation counter invariant tests plus a ledger replay. Evidence is in `docs/verification/T41-data-integrity-performance.md`.
-- Next ticket: `T42` (deployment configuration and runbook); M9 remains in progress. Payment activity remains out of scope (`BLK-01` resolved).
+- `T42` is complete: `render.yaml` defines the managed PostgreSQL database, the Express API web service, and the React static site; the API release sequence is install → Prisma generate → migrate deploy → idempotent seed → start (`npm run start:production`). `docs/DEPLOYMENT.md` documents every environment variable and secret, production CORS/secure-cookie/trust-proxy behavior, the smoke checklist, migration/seed repeatability, and application/database/secret rollback. Production now fails fast when `CLIENT_ORIGIN` is missing. A committed 11-check smoke script and production-mode integration tests passed against disposable PostgreSQL. Evidence is in `docs/verification/T42-deployment.md`.
+- Next ticket: `T43` (final acceptance verification); M9 remains in progress. Payment activity remains out of scope (`BLK-01` resolved).
 
 ## Status legend
 
@@ -1012,6 +1013,33 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `server/lib/prisma.js` enables Prisma `query` log events for the test suite. They are inert without a listener and never log SQL or parameters in the running application.
 - No specification files were modified, and no new blockers or ambiguities were introduced. M9 remains in progress and T42 is next.
 
+### T42 — Deployment configuration and runbook
+
+**Completed:** 2026-12-04
+
+**Verification:**
+- Added `render.yaml` with three resources: managed PostgreSQL `solarflow-db`, Node web service `solarflow-api` (`rootDir: server`, health check `/api/health`), and static site `solarflow-client` (`rootDir: client`, SPA rewrite, `dist` publish path, security headers).
+- Added the release scripts to `server/package.json`: `db:generate`, `db:migrate` (`prisma migrate deploy`), `db:seed`, `start:production` (migrate → seed → start), and `smoke:deployment`.
+- Added `server/scripts/deployment-smoke.js`, which checks health, unauthenticated protection, login, session restore, a database read, customer create/read/update/delete with cleanup, logout, and post-logout rejection. It is safe to run against production and emits only pass/fail lines.
+- Hardened `server/src/config/env.js`: production now requires an explicit `CLIENT_ORIGIN` and trims trailing slashes; development keeps the localhost fallback.
+- Added `docs/DEPLOYMENT.md` covering the Render topology, every API/client environment variable and secret, first deploy, release sequence, production CORS/cookies/trust proxy, the smoke test, migration/seed repeatability, application/database/failed-migration rollback, secret rotation, troubleshooting, and monitoring.
+- Updated `README.md` with the deployment link, release sequence, and smoke command.
+- Added `server/tests/deployment.config.test.js` (6 tests) for the production origin requirement, the Render blueprint, release scripts, runbook content, and secret ignores.
+- Added `server/tests/deployment.test.js` (2 tests) that create a disposable PostgreSQL database, run `prisma migrate deploy` twice, seed twice, and prove one admin row with an unchanged bcrypt hash. It then starts the real process with `NODE_ENV=production` and runs the smoke script.
+- Manual production-like run: `npm run start:production` applied both migrations, created the admin, and listened on port 4300 in production mode. The smoke script passed all 11 checks, including `Secure`/`HttpOnly`/`SameSite=Lax` session cookies, CORS restricted to `CLIENT_ORIGIN`, customer CRUD, logout, and post-logout `401`.
+- `server`: `node node_modules/vitest/vitest.mjs run --maxWorkers=1` passed (42 files, 765 tests; 8 new T42 tests); `npm run lint` passed.
+- `client`: `npm test -- --maxWorkers=1` passed (15 files, 91 tests); `npm run lint` passed; `npm run build` passed (`417.49 kB` JS, `32.96 kB` CSS).
+- Full evidence and the acceptance mapping are in `docs/verification/T42-deployment.md`.
+
+**Notes / decisions:**
+- Render's free web plan does not support `preDeployCommand`, so migrations and the idempotent seed run inside `start:production` before `npm start`. The runbook explains moving them to `preDeployCommand` for multi-instance paid deployments.
+- Build commands use `npm ci --include=dev` because `NODE_ENV=production` would otherwise omit the Prisma CLI and Vite from build-time dev dependencies.
+- The service names in `render.yaml` define the default onrender.com origins. Renaming a service or adding a custom domain requires updating both `CLIENT_ORIGIN` and `VITE_API_URL` and redeploying the static site so Vite embeds the new API origin.
+- `ADMIN_PASSWORD` remains seed-only; changing it in Render does not rotate an existing admin password. The runbook directs password rotation through the authenticated password-change flow.
+- The pre-existing root ESLint resolution gap was handled with the documented temporary `client/node_modules` junction at the repository root; it was removed afterwards.
+- Verification used a disposable embedded PostgreSQL 19.0 cluster on localhost; it and the production-mode process were stopped and removed. The development database was not touched.
+- No schema changes, migrations, or specification files were modified, and no new blockers or ambiguities were introduced. M9 remains in progress and T43 is next.
+
 ## In-progress tickets
 
 None.
@@ -1106,7 +1134,7 @@ None.
 | T39 | Cross-module business workflow E2E | `[x]` |
 | T40 | Security, validation, and error audit | `[x]` |
 | T41 | Data integrity and performance review | `[x]` |
-| T42 | Deployment configuration and runbook | `[ ]` |
+| T42 | Deployment configuration and runbook | `[x]` |
 | T43 | Final acceptance verification | `[ ]` |
 
 ## Resolved decisions
@@ -1169,7 +1197,7 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`-`T41` are complete; M1, M2, M3, M4, M5, M6, M7, and M8 are closed and M9 is in progress. Start with `T42` (deployment configuration and runbook); the dashboard is live at `/` against `GET /api/dashboard/summary`, `/api/products`, `/api/inventory/alerts`, and `/api/alerts/warranties` and was verified end to end in `T38`. The cross-module workflow was verified end to end in `T39`, the security/validation/error audit in `T40` verified every protected route, the error contract, and production configuration, and `T41` added the list/query indexes plus N+1, pagination, transaction, and counter-invariant coverage. The T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34/T35-verified client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`-`T42` are complete; M1, M2, M3, M4, M5, M6, M7, and M8 are closed and M9 is in progress. Start with `T43` (final acceptance verification). The dashboard is live at `/` against `GET /api/dashboard/summary`, `/api/products`, `/api/inventory/alerts`, and `/api/alerts/warranties` and was verified end to end in `T38`. The cross-module workflow was verified end to end in `T39`, the security/validation/error audit in `T40` verified every protected route, the error contract, and production configuration, `T41` added the list/query indexes plus N+1, pagination, transaction, and counter-invariant coverage, and `T42` added the Render blueprint, production release sequence, deployment smoke script, and runbook. The T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34/T35-verified client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -1224,3 +1252,4 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 | 2026-12-04 | Completed `T39`: added a committed cross-module workflow E2E test that creates products/customer, receives stock, approves and converts a quotation, approves the invoice with FIFO reservation, runs an invoice-backed installation through release/partial consume/return/damage/completion, generates and overrides warranties, and verifies the movement ledger, invoice history, alerts, dashboard counts, and activity feed without manual database edits. Server lint and all 643 tests pass (single-worker); client lint, all 91 tests, and the production build pass; a 40-check headless-Brave run verified the same workflow through the live UI. Added `docs/verification/T39-cross-module-workflow.md`; T40 is next. |
 | 2026-12-04 | Completed `T40`: audited every protected route with a 47-route unauthenticated Supertest matrix, confirmed only login and the health probe are public, exercised server-side validation and the standard error shape across every module, scanned responses for password hashes and configuration secrets, and reviewed CORS, cookie, trust-proxy, and PostgreSQL session-store settings. Fixed pagination overflow (`400` instead of a possible driver `500`), mapped oversized bodies to `413 VALIDATION_ERROR`, added documented `413`/`415` codes, and made logout clear the production cookie with matching `HttpOnly`/`SameSite`/`Secure` attributes. Added 111 security tests. Server lint and all 754 tests pass (single-worker); client lint, all 91 tests, and the production build pass. Added `docs/verification/T40-security-validation.md`; T41 is next. |
 | 2026-12-04 | Completed `T41`: reviewed indexes, query patterns, transaction boundaries, pagination, and invariants. Added migration `20261204115822_t41_data_integrity_indexes` with 21 indexes for documented list filters/orderings (customer/status + `createdAt` composites, relation lookups, product-name/low-stock, movement type/date, warranty product/expiry) and updated `schema.prisma`. Added `server/tests/integrity.performance.test.js` (3 tests) proving dashboard/list/PDF query counts stay constant from 1 to 31 rows and a 30-line invoice, asserting every new index exists, and verifying stock/invoice/installation counter invariants plus ledger replay after a mixed release/consume/return/damage/completion workflow. Enabled inert Prisma query events for measurement. Server lint and all 757 tests pass (single-worker); client unchanged. Added `docs/verification/T41-data-integrity-performance.md`; T42 is next. |
+| 2026-12-04 | Completed `T42`: added the Render Blueprint (managed PostgreSQL, Express API web service, React static site), release scripts (`db:generate`, `db:migrate`, `db:seed`, `start:production`, `smoke:deployment`), a production-safe 11-check deployment smoke script, production `CLIENT_ORIGIN` fail-fast validation, and `docs/DEPLOYMENT.md` with environment variables, release/rollback, secret rotation, and smoke-test checklists. Added 8 deployment tests proving the blueprint/config, double migration deploy, double seed idempotency, production-mode process start, secure cookies, CORS, and customer CRUD/logout. Server lint and all 765 tests pass (single-worker); client lint, all 91 tests, and the production build pass. Added `docs/verification/T42-deployment.md`; T43 is next. |
