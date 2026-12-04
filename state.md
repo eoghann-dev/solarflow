@@ -34,7 +34,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M8 — Dashboard & Alerts** — complete (T36–T38 complete; payments remain out of scope).
 
-**M9 — Hardening & Delivery** — in progress (T39–T43 pending).
+**M9 — Hardening & Delivery** — in progress (T40–T43 pending).
 
 ## Current development status
 
@@ -76,7 +76,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T36` is complete: authenticated `GET /api/dashboard/summary` returns live `inventoryValue` (`unitCost * onHand`), `lowStockCount`, `activeInstallations`, `pendingQuotations`, `invoiceShortages`, `expiringWarranties`, and a newest-first `recentActivity` feed read from `Activity`. The feed excludes the reserved `PAYMENT_RECORDED` type. Unit and disposable-PostgreSQL Supertest coverage pass.
 - `T37` is complete: the dashboard is live against `GET /api/dashboard/summary`, `GET /api/products`, `GET /api/inventory/alerts`, and `GET /api/alerts/warranties`. It renders six live summary cards, an inventory overview, low-stock alerts, warranty alerts, and a recent-activity feed, with links to inventory, quotations, invoices, installations, and warranties, plus loading, empty, error, and refresh states. RTL tests and a headless-Brave check pass.
 - `T38` is complete: the dashboard and alert slice was verified end to end against real PostgreSQL through the committed `server/tests/dashboard.e2e.test.js` workflow and a 25-check headless-Brave run of the live UI. A real installation workflow produced low stock and both an expiring-soon and an expired warranty; the dashboard valuation and every count agreed with the inventory, installation, quotation, invoice, and warranty modules; the summary cards, alert panels, topbar badge, activity feed, and links all worked in the browser. Evidence is in `docs/verification/T38-dashboard-alerts.md`.
-- Next ticket: `T39` (cross-module business workflow E2E); M8 is complete and M9 is in progress. Payment activity remains out of scope (`BLK-01` resolved).
+- `T39` is complete: the cross-module business workflow was verified end to end against real PostgreSQL through the committed `server/tests/workflow.e2e.test.js` suite and a 40-check headless-Brave run of the live UI. A single workflow created products and a customer, received stock, created/approved a quotation, converted and approved the invoice with FIFO reservation, ran an invoice-backed installation through release, partial consume, return, damage, and completion, generated and overrode warranties, and then verified low-stock and warranty alerts, the movement ledger, invoice history, dashboard counts, and the activity feed. Evidence is in `docs/verification/T39-cross-module-workflow.md`.
+- Next ticket: `T40` (security, validation, and error audit); M9 remains in progress. Payment activity remains out of scope (`BLK-01` resolved).
 
 ## Status legend
 
@@ -935,6 +936,34 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The verification environment used a disposable PostgreSQL database on `localhost:5432`; it and the API/Vite/browser processes were removed afterwards. The development database was not touched.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced. M8 is complete; M9 is in progress and T39 is next.
 
+### T39 — Cross-module business workflow E2E
+
+**Completed:** 2026-12-04
+
+**Verification:**
+- Added `server/tests/workflow.e2e.test.js`, which provisions a throwaway PostgreSQL database and drives one continuous workflow through the real Express app. Only the administrator fixture and read-only integrity assertions use Prisma; every product, customer, quotation, invoice, installation, inventory movement, warranty, alert, dashboard, and activity result is created or read through the public API.
+- The workflow creates a panel (2 on hand, threshold 3, cost 100.00, price 250.00, 12-month warranty) and an inverter (2 on hand, threshold 0, cost 50.00, price 120.00, 24-month warranty), receives 6 panels, creates a two-line quotation, approves it, and converts it to a pending invoice.
+- Invoice approval reserves both lines FIFO. The workflow then creates an invoice-backed installation from both lines, advances `PENDING → SCHEDULED → IN_PROGRESS`, releases all 8 units, and proves completion is rejected with `409 INVALID_STATE` while 8 units are outstanding.
+- It consumes 4 panels and 2 inverters (stock unchanged), returns 1 panel (reservation released and reallocated), and damages 1 panel with a reason (on-hand and reservation deducted, then reallocated). Completion then deducts only the 4 installed panels and 2 installed inverters, leaving panel `onHand 3 / reserved 2 / available 1` (low stock) and inverter `0 / 0 / 0`, and creates two warranties (panel quantity 4 for 12 months, inverter quantity 2 for 24 months).
+- It asserts the panel movement history exactly newest-first (`CONSUME 4`, `RESERVE 1`, `DAMAGE 1`, `RESERVE 1`, `RETURN 1`, `RELEASE 6`, `RESERVE 6`, `STOCK_IN 6`) and the inverter history (`CONSUME 2`, `RELEASE 2`, `RESERVE 2`), then replays the signed movements to reproduce both physical counters.
+- It asserts the invoice retains `APPROVED`, no shortage or void blockers, panel `reservedQty 2 / consumedQty 4 / returnedQty 1 / damagedQty 1 / remainingDemand 0`, inverter `consumedQty 2 / remainingDemand 0`, immutable `PATCH`/`DELETE` responses, and a working PDF.
+- It overrides the panel warranty to a start 15 days ago with a 1-month duration (`EXPIRING_SOON`) and the inverter to 60 days ago with 1 month (`EXPIRED`), then asserts the alert endpoint and status filters return exactly those two.
+- It asserts the dashboard returns `inventoryValue "300.00"`, `lowStockCount 1`, `activeInstallations 0`, `pendingQuotations 0`, `invoiceShortages 0`, `expiringWarranties 2`, and a deterministic newest-first activity feed containing every documented workflow event and no `PAYMENT_RECORDED`.
+- A final integrity snapshot asserts exactly 2 products, 1 customer, 1 quotation, 1 invoice, 1 installation, 2 warranties, and 11 movements. A second test asserts every workflow module returns `401 UNAUTHORIZED` without a session.
+- `npx vitest run tests/workflow.e2e.test.js` passed 2 tests against a disposable PostgreSQL database.
+- `server`: `npx vitest run --maxWorkers=1` passed (37 files, 643 tests); `npm run lint` passed.
+- `client`: `npm test -- --maxWorkers=1` passed (15 files, 91 tests); `npm run lint` passed; `npm run build` passed (`417.49 kB` JS, `32.96 kB` CSS). No client source changed for this verification ticket.
+- A 40-check headless-Brave run drove the live Vite client through the `/api` proxy against the real Express API and PostgreSQL. The browser approved the pending invoice (100% FIFO reservation), created the invoice-backed installation, advanced its status, released stock, consumed 4 panels + 2 inverters, returned 1 panel, damaged 1 panel with a reason, completed the installation, verified the two generated warranties, overrode both warranties into expiring/expired status, and checked the alert view, topbar badge, dashboard cards and panels, activity feed, inventory counters, eight-row panel movement history, quotation list, and read-only invoice history. It also confirmed no horizontal overflow at 1440px/600px and no uncaught browser exceptions.
+- Full evidence and the acceptance checklist mapping are in `docs/verification/T39-cross-module-workflow.md`.
+- No application code changes were required; no cross-module defects were found.
+
+**Notes / decisions:**
+- The E2E workflow uses two products so the invoice can prove per-line reservation, installation consumption, and separate warranty durations in one flow.
+- Movement assertions are ordered newest-first to match the API. Invoice-backed `RELEASE` is audit-only and `RETURN` releases the reservation without changing on-hand stock, so the ledger replay models those semantics separately from `STOCK_IN`/`CONSUME`/`DAMAGE`.
+- The browser walkthrough used the real authenticated API for product, customer, quotation, and conversion setup so the browser checks stayed focused on the cross-module actions (invoice approval, installation lifecycle, warranty overrides, and the resulting alerts/dashboard); all other actions ran through the UI.
+- The verification environment used a disposable PostgreSQL database on `localhost:5432`; it and the API/Vite/browser processes were removed afterwards. The development database was not touched.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced. M9 remains in progress and T40 is next.
+
 ## In-progress tickets
 
 None.
@@ -1026,7 +1055,7 @@ None.
 
 | ID | Title | Status |
 |---|---|---|
-| T39 | Cross-module business workflow E2E | `[ ]` |
+| T39 | Cross-module business workflow E2E | `[x]` |
 | T40 | Security, validation, and error audit | `[ ]` |
 | T41 | Data integrity and performance review | `[ ]` |
 | T42 | Deployment configuration and runbook | `[ ]` |
@@ -1092,7 +1121,7 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T38` are complete; M1, M2, M3, M4, M5, M6, M7, and M8 are closed and M9 is in progress. Start with `T39` (cross-module business workflow E2E); the dashboard is live at `/` against `GET /api/dashboard/summary`, `/api/products`, `/api/inventory/alerts`, and `/api/alerts/warranties` and was verified end to end in `T38`. The T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34/T35-verified client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T39` are complete; M1, M2, M3, M4, M5, M6, M7, and M8 are closed and M9 is in progress. Start with `T40` (security, validation, and error audit); the dashboard is live at `/` against `GET /api/dashboard/summary`, `/api/products`, `/api/inventory/alerts`, and `/api/alerts/warranties` and was verified end to end in `T38`. The cross-module workflow was verified end to end in `T39`. The T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34/T35-verified client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -1144,3 +1173,4 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 | 2026-12-04 | Completed `T36`: added authenticated `GET /api/dashboard/summary` with unit-cost inventory valuation, low-stock count, active installation and pending quotation counts, approved-invoice shortages, warranty alert count, and a newest-first activity feed that excludes reserved payment events. Added 18 unit and 5 disposable-PostgreSQL Supertest tests. Server lint and all 639 tests pass (one earlier full run hit the known parallel teardown timeout; the final run passed completely). M8 is in progress; T37 is next. |
 | 2026-12-04 | Completed `T37`: replaced the dashboard placeholder with live summary cards, an inventory overview, low-stock alerts, warranty alerts, and a recent-activity feed driven by `GET /api/dashboard/summary` plus the product, inventory-alert, and warranty-alert APIs. Added card/entity links, activity type mapping, refresh/loading/empty/error states, responsive dashboard styles, and 4 RTL tests. Client lint, all 91 tests, and the production build pass; a headless-Brave CDP check confirmed the live rendering, link targets, and no horizontal overflow at 1440px/600px. M8 is in progress; T38 is next. |
 | 2026-12-04 | Completed `T38`: added a committed dashboard E2E workflow test that drives real invoices, installations, completion-generated warranties, owner expiry overrides, a shortage invoice, and open quotations, then proves the dashboard valuation and every count agree with the inventory, installation, quotation, invoice, and warranty modules. Verified the alert badge contract, activity ordering/payment exclusion, and auth. Server lint and all 641 tests pass (single-worker); client lint, all 91 tests, and the production build pass; a 25-check headless-Brave run verified the live cards, alert panels, topbar badge, activity feed, links, and responsive layout. Added `docs/verification/T38-dashboard-alerts.md` and closed M8; T39 is next. |
+| 2026-12-04 | Completed `T39`: added a committed cross-module workflow E2E test that creates products/customer, receives stock, approves and converts a quotation, approves the invoice with FIFO reservation, runs an invoice-backed installation through release/partial consume/return/damage/completion, generates and overrides warranties, and verifies the movement ledger, invoice history, alerts, dashboard counts, and activity feed without manual database edits. Server lint and all 643 tests pass (single-worker); client lint, all 91 tests, and the production build pass; a 40-check headless-Brave run verified the same workflow through the live UI. Added `docs/verification/T39-cross-module-workflow.md`; T40 is next. |
