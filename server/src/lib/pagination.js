@@ -3,6 +3,11 @@ import { HttpError } from "../errors.js";
 export const DEFAULT_PAGE_LIMIT = 20;
 export const MAX_PAGE_LIMIT = 100;
 
+// Prisma/PostgreSQL integer columns are 32-bit. Rejecting an oversized `page`
+// keeps pagination validation in the 400 path instead of letting the database
+// driver throw a 500 for an out-of-range offset.
+export const MAX_PAGE_SKIP = 2_147_483_647;
+
 function validationError(message, field) {
     return new HttpError(400, "VALIDATION_ERROR", message, [
         { field, message },
@@ -20,7 +25,7 @@ function normalizeQueryInteger(value, field, fallback) {
         normalized = Number(normalized.trim());
     }
 
-    if (typeof normalized !== "number" || !Number.isInteger(normalized)) {
+    if (typeof normalized !== "number" || !Number.isSafeInteger(normalized)) {
         throw validationError(`${field} must be a positive integer`, field);
     }
 
@@ -50,10 +55,16 @@ export function parsePagination(
         );
     }
 
+    const skip = (currentPage - 1) * pageSize;
+
+    if (!Number.isSafeInteger(skip) || skip > MAX_PAGE_SKIP) {
+        throw validationError("page is too large", "page");
+    }
+
     return {
         page: currentPage,
         limit: pageSize,
-        skip: (currentPage - 1) * pageSize,
+        skip,
         take: pageSize,
     };
 }

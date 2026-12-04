@@ -29,6 +29,20 @@ export function createSessionStore({ config, pool } = {}) {
 }
 
 /**
+ * Cookie attributes shared by session creation and logout clearing. Clearing a
+ * cookie must use the same name/path/security attributes it was created with,
+ * otherwise a production browser can keep the stale session cookie.
+ */
+export function getSessionCookieOptions(config = {}) {
+    return {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: Boolean(config.isProduction),
+        path: "/",
+    };
+}
+
+/**
  * Build the session middleware shared by the app and its tests.
  */
 export function createSessionMiddleware({ config, store } = {}) {
@@ -41,11 +55,8 @@ export function createSessionMiddleware({ config, store } = {}) {
         resave: false,
         saveUninitialized: false,
         cookie: {
-            httpOnly: true,
-            sameSite: "lax",
-            secure: config.isProduction,
+            ...getSessionCookieOptions(config),
             maxAge: SESSION_MAX_AGE_MS,
-            path: "/",
         },
     });
 

@@ -6,6 +6,8 @@ const STATUS_TO_CODE = {
     403: "UNAUTHORIZED",
     404: "NOT_FOUND",
     409: "CONFLICT",
+    413: "VALIDATION_ERROR",
+    415: "VALIDATION_ERROR",
     422: "VALIDATION_ERROR",
     500: "INTERNAL_ERROR",
 };
@@ -26,6 +28,16 @@ function normalizeError(error) {
             status: 400,
             code: "VALIDATION_ERROR",
             message: "Invalid JSON body",
+            details: [],
+            expose: true,
+        };
+    }
+
+    if (error?.type === "entity.too.large") {
+        return {
+            status: 413,
+            code: "VALIDATION_ERROR",
+            message: "Request body is too large",
             details: [],
             expose: true,
         };

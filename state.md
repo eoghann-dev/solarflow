@@ -34,7 +34,7 @@ SolarFlow is an admin-only business management system for a solar installation b
 
 **M8 — Dashboard & Alerts** — complete (T36–T38 complete; payments remain out of scope).
 
-**M9 — Hardening & Delivery** — in progress (T40–T43 pending).
+**M9 — Hardening & Delivery** — in progress (T41–T43 pending).
 
 ## Current development status
 
@@ -77,7 +77,8 @@ SolarFlow is an admin-only business management system for a solar installation b
 - `T37` is complete: the dashboard is live against `GET /api/dashboard/summary`, `GET /api/products`, `GET /api/inventory/alerts`, and `GET /api/alerts/warranties`. It renders six live summary cards, an inventory overview, low-stock alerts, warranty alerts, and a recent-activity feed, with links to inventory, quotations, invoices, installations, and warranties, plus loading, empty, error, and refresh states. RTL tests and a headless-Brave check pass.
 - `T38` is complete: the dashboard and alert slice was verified end to end against real PostgreSQL through the committed `server/tests/dashboard.e2e.test.js` workflow and a 25-check headless-Brave run of the live UI. A real installation workflow produced low stock and both an expiring-soon and an expired warranty; the dashboard valuation and every count agreed with the inventory, installation, quotation, invoice, and warranty modules; the summary cards, alert panels, topbar badge, activity feed, and links all worked in the browser. Evidence is in `docs/verification/T38-dashboard-alerts.md`.
 - `T39` is complete: the cross-module business workflow was verified end to end against real PostgreSQL through the committed `server/tests/workflow.e2e.test.js` suite and a 40-check headless-Brave run of the live UI. A single workflow created products and a customer, received stock, created/approved a quotation, converted and approved the invoice with FIFO reservation, ran an invoice-backed installation through release, partial consume, return, damage, and completion, generated and overrode warranties, and then verified low-stock and warranty alerts, the movement ledger, invoice history, dashboard counts, and the activity feed. Evidence is in `docs/verification/T39-cross-module-workflow.md`.
-- Next ticket: `T40` (security, validation, and error audit); M9 remains in progress. Payment activity remains out of scope (`BLK-01` resolved).
+- `T40` is complete: the security, validation, and error audit verified all 47 protected routes against a 401 Supertest matrix, confirmed only login and the health probe are public, exercised server-side validation and the standard error shape across every module, scanned responses for password hashes and configuration secrets, and reviewed CORS, cookie, trust-proxy, and PostgreSQL session-store settings. Four hardening gaps were fixed: pagination overflow now returns `400`, oversized bodies map to `413 VALIDATION_ERROR`, `413`/`415` have documented error codes, and logout clears the production session cookie with matching `HttpOnly`/`SameSite`/`Secure` attributes. Evidence is in `docs/verification/T40-security-validation.md`.
+- Next ticket: `T41` (data integrity and performance review); M9 remains in progress. Payment activity remains out of scope (`BLK-01` resolved).
 
 ## Status legend
 
@@ -964,6 +965,32 @@ SolarFlow is an admin-only business management system for a solar installation b
 - The verification environment used a disposable PostgreSQL database on `localhost:5432`; it and the API/Vite/browser processes were removed afterwards. The development database was not touched.
 - No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced. M9 remains in progress and T40 is next.
 
+### T40 — Security, validation, and error audit
+
+**Completed:** 2026-12-04
+
+**Verification:**
+- Added `server/tests/security.audit.test.js` (98 tests), which provisions a throwaway PostgreSQL database and drives the real app. It sends an unauthenticated request to every one of the 47 protected routes and asserts `401 UNAUTHORIZED` with the standard error shape, then proves login is public, registration is absent (`404`), unknown `/api` routes return `404`, and `/api/health` remains `200`.
+- The same suite recursively scans login and `/auth/me` responses for sensitive keys (`password`, `passwordHash`, `sessionSecret`, `databaseUrl`, `secret`, `stack`) and asserts the actual administrator hash, `SESSION_SECRET`, and `DATABASE_URL` never appear. It also proves a wrong current password returns `401` without leaking the hash.
+- Error-contract coverage asserts malformed JSON (`400`), oversized bodies (`413`), unsupported media types (`415`), invalid ids (`400`), missing resources (`404`), referenced-product deletion (`409 CONFLICT`), and impossible stock adjustments (`409 INVALID_STATE`), all in the documented `{ error: { code, message, details } }` shape with a code from `ERROR_CODES`.
+- Validation coverage sends 39 malformed requests across auth, products, customers, inventory, quotations, invoices, installations, warranties, alerts, and dashboard. Every case returns `400 VALIDATION_ERROR` (or the documented conflict status) without a `5xx`, including malformed pagination, status/type filters, dates, bodies, arrays, nested items, and action payloads.
+- Added `server/tests/security.unit.test.js` (13 tests) for pagination boundaries, malformed and oversized body normalization, `415` mapping, `HttpError` passthrough, production `500` message hiding, unknown-route shape, and session-cookie options.
+- Manual configuration review confirmed CORS reflects only `CLIENT_ORIGIN` with credentials, no-origin server-to-server calls are allowed, the session cookie is `HttpOnly`/`SameSite=Lax`/`Path=/` with a 7-day max age, `Secure` is added in production, logout clears the cookie with the same attributes, `trust proxy` is `1`, `x-powered-by` is disabled, and sessions always use `connect-pg-simple` with no `MemoryStore` fallback.
+- Fixed pagination overflow in `server/src/lib/pagination.js`: `page` must be a safe integer and the computed `skip` must fit the PostgreSQL/Prisma 32-bit range, otherwise the request returns `400` with `details[0].field = "page"` instead of risking a driver `500`.
+- Fixed body-parser error mapping in `server/src/middlewares/errorHandler.js`: `entity.too.large` now returns `413 VALIDATION_ERROR`, and `413`/`415` are mapped to `VALIDATION_ERROR` so they never fall through to `INTERNAL_ERROR`.
+- Fixed logout cookie clearing in `server/src/middlewares/session.js` and `server/src/modules/auth/auth.controller.js`: `getSessionCookieOptions(config)` is shared by session creation and `res.clearCookie`, so production logout also sends `Secure` (previously a stale cookie could survive logout).
+- `server`: `node node_modules/vitest/vitest.mjs run --maxWorkers=1` passed (39 files, 754 tests); the two new security suites passed independently (98 and 13 tests); `eslint .` passed.
+- `client`: `node node_modules/vitest/vitest.mjs run --maxWorkers=1` passed (15 files, 91 tests); `eslint .` passed; the production build passed (`417.49 kB` JS, `32.96 kB` CSS). No client source changed for this ticket.
+- Full evidence and the acceptance checklist mapping are in `docs/verification/T40-security-validation.md`.
+
+**Notes / decisions:**
+- `/api/health` remains public as the T04 liveness probe; it is the only non-login exception to the "every `/api` route requires a session" rule. All business and protected auth routes use `requireAuth`.
+- `AMB-04` remains resolved: `connect-pg-simple` is the only session store in every environment, with `createTableIfMissing: true` so the deploy sequence stays migrate → seed → start.
+- `trust proxy` stays fixed at `1` because the production deployment sits behind one Render proxy; the app does not expose rate limiting or IP-based authorization that could be spoofed through a forged `X-Forwarded-For`.
+- CSRF is controlled by `SameSite=Lax`: the session cookie is not sent on cross-site `POST`/`PATCH`/`DELETE`, and all mutations are non-GET. The specification does not require a separate CSRF token.
+- The production error handler logs unexpected `500` errors server-side but never returns their message, stack, or request body. No application log statement prints passwords, password hashes, session secrets, or database credentials.
+- No schema changes or migrations were required. No specification files were modified, and no new blockers or ambiguities were introduced. M9 remains in progress and T41 is next.
+
 ## In-progress tickets
 
 None.
@@ -1056,7 +1083,7 @@ None.
 | ID | Title | Status |
 |---|---|---|
 | T39 | Cross-module business workflow E2E | `[x]` |
-| T40 | Security, validation, and error audit | `[ ]` |
+| T40 | Security, validation, and error audit | `[x]` |
 | T41 | Data integrity and performance review | `[ ]` |
 | T42 | Deployment configuration and runbook | `[ ]` |
 | T43 | Final acceptance verification | `[ ]` |
@@ -1121,7 +1148,7 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 2. Do not create or reference `specs.md`; `SPEC.md` is canonical.
 3. Do not mark a ticket complete without verifying every acceptance criterion and running the required tests.
 4. Update this file after every ticket: status, verification notes, decisions, and blockers.
-5. `T01`–`T39` are complete; M1, M2, M3, M4, M5, M6, M7, and M8 are closed and M9 is in progress. Start with `T40` (security, validation, and error audit); the dashboard is live at `/` against `GET /api/dashboard/summary`, `/api/products`, `/api/inventory/alerts`, and `/api/alerts/warranties` and was verified end to end in `T38`. The cross-module workflow was verified end to end in `T39`. The T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34/T35-verified client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
+5. `T01`–`T40` are complete; M1, M2, M3, M4, M5, M6, M7, and M8 are closed and M9 is in progress. Start with `T41` (data integrity and performance review); the dashboard is live at `/` against `GET /api/dashboard/summary`, `/api/products`, `/api/inventory/alerts`, and `/api/alerts/warranties` and was verified end to end in `T38`. The cross-module workflow was verified end to end in `T39`, and the security/validation/error audit in `T40` verified every protected route, the error contract, and production configuration. The T33 API is live at `/api/warranties` and `/api/alerts/warranties`, and the T34/T35-verified client is live at `/warranties`. The schema and init migration already include the resolved `INC-01` change (`InstallationItem.productId` required, `invoiceItemId` optional).
 6. The repository already had uncommitted changes before planning. Do not revert or delete them.
 7. `server/.env` now contains the documented development variables; keep it ignored and never commit secrets.
 8. Use a disposable PostgreSQL database for server tests; never test against production.
@@ -1174,3 +1201,4 @@ Resolved 2026-12-03 (see `implementation-plan.md` §7):
 | 2026-12-04 | Completed `T37`: replaced the dashboard placeholder with live summary cards, an inventory overview, low-stock alerts, warranty alerts, and a recent-activity feed driven by `GET /api/dashboard/summary` plus the product, inventory-alert, and warranty-alert APIs. Added card/entity links, activity type mapping, refresh/loading/empty/error states, responsive dashboard styles, and 4 RTL tests. Client lint, all 91 tests, and the production build pass; a headless-Brave CDP check confirmed the live rendering, link targets, and no horizontal overflow at 1440px/600px. M8 is in progress; T38 is next. |
 | 2026-12-04 | Completed `T38`: added a committed dashboard E2E workflow test that drives real invoices, installations, completion-generated warranties, owner expiry overrides, a shortage invoice, and open quotations, then proves the dashboard valuation and every count agree with the inventory, installation, quotation, invoice, and warranty modules. Verified the alert badge contract, activity ordering/payment exclusion, and auth. Server lint and all 641 tests pass (single-worker); client lint, all 91 tests, and the production build pass; a 25-check headless-Brave run verified the live cards, alert panels, topbar badge, activity feed, links, and responsive layout. Added `docs/verification/T38-dashboard-alerts.md` and closed M8; T39 is next. |
 | 2026-12-04 | Completed `T39`: added a committed cross-module workflow E2E test that creates products/customer, receives stock, approves and converts a quotation, approves the invoice with FIFO reservation, runs an invoice-backed installation through release/partial consume/return/damage/completion, generates and overrides warranties, and verifies the movement ledger, invoice history, alerts, dashboard counts, and activity feed without manual database edits. Server lint and all 643 tests pass (single-worker); client lint, all 91 tests, and the production build pass; a 40-check headless-Brave run verified the same workflow through the live UI. Added `docs/verification/T39-cross-module-workflow.md`; T40 is next. |
+| 2026-12-04 | Completed `T40`: audited every protected route with a 47-route unauthenticated Supertest matrix, confirmed only login and the health probe are public, exercised server-side validation and the standard error shape across every module, scanned responses for password hashes and configuration secrets, and reviewed CORS, cookie, trust-proxy, and PostgreSQL session-store settings. Fixed pagination overflow (`400` instead of a possible driver `500`), mapped oversized bodies to `413 VALIDATION_ERROR`, added documented `413`/`415` codes, and made logout clear the production cookie with matching `HttpOnly`/`SameSite`/`Secure` attributes. Added 111 security tests. Server lint and all 754 tests pass (single-worker); client lint, all 91 tests, and the production build pass. Added `docs/verification/T40-security-validation.md`; T41 is next. |

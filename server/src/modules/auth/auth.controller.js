@@ -1,5 +1,8 @@
 import { HttpError } from "../../errors.js";
-import { SESSION_COOKIE_NAME } from "../../middlewares/session.js";
+import {
+    SESSION_COOKIE_NAME,
+    getSessionCookieOptions,
+} from "../../middlewares/session.js";
 import {
     changeUserPassword,
     getSafeUser,
@@ -65,7 +68,10 @@ export function logoutUser(req, res, next) {
                 return next(destroyError);
             }
 
-            res.clearCookie(SESSION_COOKIE_NAME);
+            res.clearCookie(
+                SESSION_COOKIE_NAME,
+                getSessionCookieOptions(req.app.locals.config),
+            );
 
             return res.status(200).json({ message: "Logout successful" });
         });
