@@ -6,6 +6,7 @@ import { assertConfig, getConfig } from "./config/env.js";
 import { configurePassport } from "./modules/auth/passport.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import customerRoutes from "./modules/customers/customers.routes.js";
+import dashboardRoutes from "./modules/dashboard/dashboard.routes.js";
 import installationRoutes from "./modules/installations/installations.routes.js";
 import inventoryRoutes from "./modules/inventory/inventory.routes.js";
 import invoiceRoutes from "./modules/invoices/invoices.routes.js";
@@ -69,6 +70,7 @@ export function createApp({ config = getConfig(), store } = {}) {
     app.use("/api/installations", installationRoutes);
     app.use("/api/warranties", warrantyRoutes);
     app.use("/api/alerts", alertRoutes);
+    app.use("/api/dashboard", dashboardRoutes);
 
     app.use(notFoundHandler);
     app.use(createErrorHandler({ isProduction: config.isProduction }));
