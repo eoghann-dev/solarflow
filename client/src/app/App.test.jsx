@@ -6,7 +6,38 @@ import { AppRoutes } from './App.jsx'
 import { AuthProvider } from './AuthContext.jsx'
 
 vi.mock('../services/warranties.js', () => ({
+  listWarranties: vi.fn(),
+  getWarranty: vi.fn(),
+  updateWarranty: vi.fn(),
   listWarrantyAlerts: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+}))
+
+vi.mock('../services/dashboard.js', () => ({
+  getDashboardSummary: vi.fn().mockResolvedValue({
+    inventoryValue: '0.00',
+    lowStockCount: 0,
+    activeInstallations: 0,
+    pendingQuotations: 0,
+    invoiceShortages: 0,
+    expiringWarranties: 0,
+    recentActivity: [],
+  }),
+}))
+
+vi.mock('../services/products.js', () => ({
+  listProducts: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  getProduct: vi.fn(),
+  createProduct: vi.fn(),
+  updateProduct: vi.fn(),
+  deleteProduct: vi.fn(),
+}))
+
+vi.mock('../services/inventory.js', () => ({
+  stockIn: vi.fn(),
+  adjustStock: vi.fn(),
+  listMovements: vi.fn(),
+  listAlerts: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  allocateReservations: vi.fn(),
 }))
 
 const testUser = {
