@@ -189,6 +189,12 @@ second seed reports that the admin already exists, and `User` still contains one
 row with the original password hash. The committed `server/tests/deployment.test.js`
 automates this sequence and then starts a production-mode server.
 
+`npm run seed:demo` is a separate, local-only command and is **not** part of the
+release sequence. It requires the explicit `SEED_DEMO=1` opt-in, refuses to run
+when `NODE_ENV=production`, and rejects a remote target unless the database name
+clearly contains `demo`, `test`, or `local`. It never deletes or resets data and
+never changes users or passwords. Never run it against the Render database.
+
 Never run `prisma migrate reset` or `prisma db push` against production. Never
 test against production data; use a disposable database.
 

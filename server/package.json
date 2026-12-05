@@ -14,6 +14,7 @@
     "db:migrate": "prisma migrate deploy",
     "db:seed": "npm run seed",
     "seed": "node scripts/seed-admin.js",
+    "seed:demo": "node scripts/seed-demo.js",
     "smoke:deployment": "node scripts/deployment-smoke.js",
     "lint": "eslint .",
     "test": "vitest run",

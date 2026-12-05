@@ -25,7 +25,6 @@ services:
     # runs in the start command: migrate deploy -> idempotent seed -> start.
     startCommand: npm run start:production
     healthCheckPath: /api/health
-    maxShutdownDelaySeconds: 30
     envVars:
       - key: NODE_ENV
         value: production

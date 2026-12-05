@@ -136,6 +136,19 @@ npm run seed
 
 Re-running the seed is safe: an existing username is skipped and its password is not changed.
 
+### Demo data (local development only)
+
+To populate a local database with repeatable sample customers, products, stock movements, quotations, invoices, installations, warranties, and activity records:
+
+```bash
+cd server
+SEED_DEMO=1 npm run seed:demo
+```
+
+The demo seed requires `DATABASE_URL` and the explicit `SEED_DEMO=1` opt-in. It refuses to run when `NODE_ENV=production`, and it rejects a remote database unless the database name clearly contains `demo`, `test`, or `local`. It never deletes or resets data and never creates or modifies users or passwords. Re-running it is safe: demo records are identified by stable SKUs, customer emails, and a marker stored in document notes, so existing demo records are reused rather than duplicated.
+
+The sample set includes every quotation and invoice status, every installation status, a cancelled installation with reconciled stock, low-stock products, and a warranty that is expiring soon. To keep it separate from other work, point `DATABASE_URL` at a database named for demo data (for example `solarflow_demo`) and apply migrations first.
+
 ### Deployment
 
 Production runs on Render: the React client as a static site, the Express API as a Node web service, and PostgreSQL as a managed database. The blueprint lives in [`render.yaml`](render.yaml), and the full release, smoke-test, secret, and rollback procedures are in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).

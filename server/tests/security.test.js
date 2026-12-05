@@ -253,9 +253,10 @@ describe("authentication coverage", () => {
 describe("input validation", () => {
     it("rejects malformed input on every write and filter path", async () => {
         for (const [method, path, body] of invalidRequests) {
-            let req = request(app)
-                [method](path)
-                .set("Cookie", sessionCookieValue);
+            let req = request(app)[method](path).set(
+                "Cookie",
+                sessionCookieValue,
+            );
 
             if (body !== undefined) {
                 req = req.send(body);
@@ -305,8 +306,7 @@ describe("error contract", () => {
         }
 
         for (const method of ["patch", "delete"]) {
-            const response = await request(app)
-                [method]("/api/invoices/1")
+            const response = await request(app)[method]("/api/invoices/1")
                 .set("Cookie", sessionCookieValue)
                 .send({});
             expectErrorShape(response, 404, "NOT_FOUND");
