@@ -35,6 +35,7 @@
 }
 
 .inline-button {
+  display: inline-block;
   margin-top: 14px;
 }
 
