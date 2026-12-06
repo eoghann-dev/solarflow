@@ -9,7 +9,7 @@ operate them.
 
 | Component | Render resource | Notes |
 |---|---|---|
-| React client | Static site `solarflow-client` | `npm run build`; publishes `client/dist`; all routes rewrite to `index.html`. |
+| React client | Static site `solarflow-client` | `npm run build`; publishes `client/dist`; proxies `/api/*` to the API and rewrites app routes to `index.html`. |
 | Express API | Web service `solarflow-api` | Node runtime, root `server`; health check `GET /api/health`. |
 | Database | Render PostgreSQL `solarflow-db` | Managed PostgreSQL; `DATABASE_URL` is injected from the database connection string. |
 | Sessions | PostgreSQL `session` table | `connect-pg-simple` creates the table on first use; no MemoryStore in production. |
@@ -21,11 +21,20 @@ assigns a suffixed URL instead. For this deployment the API resolved to
 `solarflow-api.onrender.com` belongs to another account and is not part of this
 project). Always copy the URL shown in the Render dashboard.
 
+The static site keeps browser API calls on its own origin: the first route in
+`render.yaml` rewrites `/api/*` to the API's public URL. This is not optional.
+`onrender.com` is on the [Public Suffix List](https://publicsuffix.org/), so
+`solarflow-client.onrender.com` and `solarflow-api-r4aq.onrender.com` count as
+different sites. A `SameSite=Lax` session cookie is never sent on a cross-site
+fetch, which produces the confusing pattern "login succeeds, then every API
+call returns 401". Proxying through the static site makes the requests
+same-origin, so the existing cookie policy keeps working in all browsers.
+
 If you rename a service, confirm the assigned URL, or attach a custom domain,
-update **both** `CLIENT_ORIGIN` on the API and `VITE_API_URL` on the static site,
-then redeploy the static site so Vite embeds the new API URL at build time.
-Requests that reach the wrong host fail as a network/CORS error in the browser,
-so verify both values after any rename.
+update `CLIENT_ORIGIN` on the API **and** the `/api/*` rewrite destination on the
+static site, then redeploy both services. Requests that reach the wrong host
+fail as a network/CORS error in the browser, so verify both values after any
+rename.
 
 ## Environment variables
 
@@ -50,10 +59,19 @@ silently allowing only `localhost`.
 
 | Variable | Required | Secret | Source / example | Purpose |
 |---|---|---|---|---|
-| `VITE_API_URL` | Yes in production | No | `https://solarflow-api-r4aq.onrender.com` | API origin only, as shown in the Render dashboard. **No** `/api` suffix and no trailing slash. Vite embeds it at build time. |
+| `VITE_API_URL` | No | No | unset | Optional build-time override for a direct cross-origin API. Leave it unset in the Render deployment so the client uses relative `/api` paths and the same-origin rewrite. |
 
-Leave `VITE_API_URL` empty during local development; the Vite `/api` proxy
+The API location for production lives in the static site's `/api/*` rewrite
+destination (`render.yaml`), not in a build-time variable. Leave
+`VITE_API_URL` empty during local development too; the Vite `/api` proxy
 forwards requests to `http://localhost:3000`.
+
+If you deploy the client and API on deliberately separate origins, set
+`VITE_API_URL` to the API origin and use a custom domain shared by both origins
+(for example `app.example.com` and `api.example.com`), so the session cookie is
+still same-site. Setting `SameSite=None` on the API instead weakens CSRF
+protection and is blocked in Safari, partitioned in Firefox, and blocked by
+default in Chrome Incognito.
 
 Never commit `.env` files or credentials. `.env` is ignored in both packages,
 `server/generated/` is ignored, and Render stores the real secrets.
@@ -66,10 +84,10 @@ Never commit `.env` files or credentials. `.env` is ignored in both packages,
    `solarflow-client`) and apply the blueprint.
 4. When prompted for the `ADMIN_PASSWORD` secret, use a strong password. Store
    it in the team password manager.
-5. Confirm `CLIENT_ORIGIN` and `VITE_API_URL` match the final service URLs or
-   custom domains, then trigger a static-site redeploy if you changed
-   `VITE_API_URL`. Check the exact URL in the Render dashboard: a service name
-   that is already taken gets a suffix, for example this project's API runs at
+5. Confirm `CLIENT_ORIGIN` and the static site's `/api/*` rewrite destination
+   match the final service URLs or custom domains, then redeploy both services.
+   Check the exact URL in the Render dashboard: a service name that is already
+   taken gets a suffix, for example this project's API runs at
    `https://solarflow-api-r4aq.onrender.com`.
 6. Wait for the API health check to pass and for the first static build to
    finish.
@@ -117,9 +135,15 @@ npm start
 
 - **CORS** reflects only `CLIENT_ORIGIN` and sends
   `Access-Control-Allow-Credentials: true`. Requests without an `Origin`
-  header (server-to-server and health checks) are allowed.
+  header (server-to-server and health checks) are allowed. The deployed client
+  reaches the API through the same-origin `/api/*` rewrite, so normal browser
+  traffic does not need CORS; the policy remains for direct API calls and smoke
+  tests.
 - **Cookies** are `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when
-  `NODE_ENV=production`. Logout clears the cookie with the same attributes.
+  `NODE_ENV=production`. Logout clears the cookie with the same attributes. Keep
+  the static-site `/api/*` rewrite so browser requests are same-origin; `Lax`
+  cookies are intentionally not sent across the sibling `onrender.com`
+  subdomains.
 - **Trust proxy** is fixed at `1` for the single Render proxy hop, so
   `req.secure` and secure cookies work over HTTPS.
 - **Sessions** always use PostgreSQL through `connect-pg-simple`; the
@@ -264,9 +288,9 @@ new database, then swap `DATABASE_URL`; never restore over the live database.
 
 | Symptom | Check |
 |---|---|
-| Browser says the API is unreachable | `VITE_API_URL` must be the exact API origin shown in the Render dashboard (HTTPS, no `/api`, no trailing slash); redeploy the static site after changing it. A renamed or colliding service may have a suffixed URL such as `https://solarflow-api-r4aq.onrender.com`. |
-| CORS error in the browser | `CLIENT_ORIGIN` must exactly match the browser origin (scheme, host, port, no trailing slash). Also verify `VITE_API_URL` points at this project's API, not a same-named service owned by another account. |
-| Login succeeds but the next request is `401` | The browser must call HTTPS in production; secure cookies are not sent over HTTP. Check the Render custom domain/proxy. |
+| Browser says the API is unreachable | Check the static site's `/api/*` rewrite exists and its destination is the exact API origin shown in the Render dashboard (HTTPS, no trailing slash). `VITE_API_URL` should be unset so the client uses relative `/api` paths. A renamed or colliding service may have a suffixed URL such as `https://solarflow-api-r4aq.onrender.com`. |
+| CORS error in the browser | `CLIENT_ORIGIN` must exactly match the browser origin (scheme, host, port, no trailing slash). Also confirm the `/api/*` rewrite points at this project's API, not a same-named service owned by another account. |
+| Login succeeds but the next request is `401` | The session cookie is not reaching the API. Confirm the static-site `/api/*` rewrite is present and comes before the `/* → /index.html` fallback. Sibling `onrender.com` subdomains are cross-site because `onrender.com` is on the Public Suffix List, so `SameSite=Lax` cookies are dropped on direct cross-origin calls. Also confirm the browser is using HTTPS: secure cookies are not sent over HTTP. |
 | API returns `502` after idle | Render free services spin down; the first request wakes the service. Retry after the cold start. |
 | Deploy fails at `prisma migrate deploy` | Check `DATABASE_URL`, database status, migration logs, and whether a prior migration failed. Restore before retrying a partially applied migration. |
 | Deploy fails at `npm run seed` | Set `ADMIN_USERNAME` and `ADMIN_PASSWORD`; passwords must be 8–72 characters and usernames 3–30 characters from `[a-zA-Z0-9._-]`. |

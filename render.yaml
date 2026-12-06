@@ -2,11 +2,16 @@
 #
 # Deploy from the repository root: Render reads this file, creates the
 # PostgreSQL database, the Express API web service, and the React static site.
-# The assigned onrender.com URLs feed the CORS origin and VITE_API_URL values.
 # The API service name was already taken, so Render assigned the suffixed URL
-# https://solarflow-api-r4aq.onrender.com. If you rename a service or attach a
-# custom domain, update both values to the actual URLs shown in the Render
-# dashboard. See docs/DEPLOYMENT.md for the full runbook.
+# https://solarflow-api-r4aq.onrender.com.
+#
+# The static site proxies /api/* to that URL so browser requests stay on one
+# origin. This is required for the session cookie: onrender.com is on the Public
+# Suffix List, so sibling onrender.com subdomains are cross-site and a
+# SameSite=Lax cookie is not sent between them (login succeeds, then every API
+# call returns 401). If you rename a service, attach a custom domain, or change
+# the API URL, update CLIENT_ORIGIN and the /api/* rewrite destination below.
+# See docs/DEPLOYMENT.md for the full runbook.
 databases:
   - name: solarflow-db
     databaseName: solarflow
@@ -52,8 +57,12 @@ services:
     buildCommand: npm ci --include=dev && npm run build
     staticPublishPath: ./dist
     envVars:
+      # Render preserves env vars omitted from the Blueprint, so explicitly
+      # clear any previous direct API URL. The client then uses relative /api
+      # paths and the rewrite below proxies them, keeping the session cookie
+      # first-party.
       - key: VITE_API_URL
-        value: https://solarflow-api-r4aq.onrender.com
+        value: ""
     headers:
       - path: /*
         name: X-Content-Type-Options
@@ -62,6 +71,11 @@ services:
         name: Referrer-Policy
         value: strict-origin-when-cross-origin
     routes:
+      # Proxy API calls through the static site's origin so the session cookie
+      # is first-party. This rule must come before the SPA fallback below.
+      - type: rewrite
+        source: /api/*
+        destination: https://solarflow-api-r4aq.onrender.com/api/*
       # React Router owns client-side routes such as /invoices/:id.
       - type: rewrite
         source: /*

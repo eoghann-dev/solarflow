@@ -124,7 +124,7 @@ DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/solarflow"
 
 Never commit environment files containing credentials or secrets.
 
-The client reads `VITE_API_URL` at build time. Leave it empty in development: Vite proxies `/api` to `http://localhost:3000`. In production, set it to the API origin only (for this deployment, `https://solarflow-api-r4aq.onrender.com`), without an `/api` suffix or trailing slash.
+The client reads `VITE_API_URL` at build time. Leave it empty in development: Vite proxies `/api` to `http://localhost:3000`. The Render blueprint also leaves it empty in production: the static site rewrites `/api/*` to the API, so browser requests stay same-origin and the session cookie remains first-party. Set `VITE_API_URL` only if you intentionally host the client and API on separate origins (API origin only, without an `/api` suffix or trailing slash); cross-origin session cookies then require a shared custom domain or `SameSite=None`.
 
 `ADMIN_USERNAME` and `ADMIN_PASSWORD` are used only by the idempotent admin seed. After applying migrations, create the initial administrator with:
 
