@@ -180,7 +180,7 @@ The client is installable on desktop and mobile:
 - `client/public/sw.js` is registered in production builds only. It caches the HTML shell, icons, manifest, and Vite's hashed `/assets` files, and serves `client/public/offline.html` when a navigation cannot reach the server.
 - The service worker deliberately never intercepts or caches `/api/*`, so authentication, session cookies, and live business data keep their existing behavior.
 
-Use the **Install** button in the app top bar on Chrome, Edge, and Android. On iPhone or iPad, open the site in Safari and choose **Share → Add to Home Screen**. To test the production behavior locally:
+Use the **Install** button on the login screen or in the app top bar. It opens the browser's native install prompt when available; otherwise it shows platform instructions. On iPhone or iPad, open the site in Safari and choose **Share → Add to Home Screen**. To test the production behavior locally:
 
 ```bash
 cd client

@@ -54,16 +54,51 @@ export default function InstallPrompt() {
   const [installEvent, setInstallEvent] = useState(null)
   const [installed, setInstalled] = useState(isStandaloneDisplay)
   const [installing, setInstalling] = useState(false)
-  const [showIosHelp, setShowIosHelp] = useState(false)
+  const [showHelp, setShowHelp] = useState(false)
+  const [serviceWorkerState, setServiceWorkerState] = useState(() =>
+    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+      ? 'unknown'
+      : 'unsupported',
+  )
 
   const ios = isIosDevice()
+  const hasNativePrompt = Boolean(installEvent)
 
   useEffect(() => subscribeToInstallPrompt(setInstallEvent), [])
 
   useEffect(() => {
+    if (!('serviceWorker' in navigator)) {
+      return undefined
+    }
+
+    let active = true
+
+    function updateServiceWorkerState(registration) {
+      if (active) {
+        setServiceWorkerState(registration?.active ? 'active' : 'inactive')
+      }
+    }
+
+    navigator.serviceWorker
+      .getRegistration()
+      .then(updateServiceWorkerState)
+      .catch(() => {
+        if (active) {
+          setServiceWorkerState('inactive')
+        }
+      })
+
+    navigator.serviceWorker.ready.then(updateServiceWorkerState).catch(() => {})
+
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
     function handleInstalled() {
       setInstalled(true)
-      setShowIosHelp(false)
+      setShowHelp(false)
     }
 
     function handleDisplayModeChange() {
@@ -85,28 +120,28 @@ export default function InstallPrompt() {
   }, [])
 
   useEffect(() => {
-    if (!showIosHelp) {
+    if (!showHelp) {
       return undefined
     }
 
     function handleKeyDown(event) {
       if (event.key === 'Escape') {
-        setShowIosHelp(false)
+        setShowHelp(false)
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
 
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [showIosHelp])
+  }, [showHelp])
 
-  if (installed || (!installEvent && !ios)) {
+  if (installed) {
     return null
   }
 
   async function handleInstall() {
     if (!installEvent) {
-      setShowIosHelp((open) => !open)
+      setShowHelp((open) => !open)
       return
     }
 
@@ -117,17 +152,29 @@ export default function InstallPrompt() {
 
       if (choice?.outcome === 'accepted') {
         setInstalled(true)
+        setShowHelp(false)
+      } else if (choice === null) {
+        // The native prompt was unavailable or rejected by the browser. Offer
+        // the manual route instead of leaving the click with no feedback.
+        setShowHelp(true)
       }
     } finally {
       setInstalling(false)
     }
   }
 
+  const serviceWorkerNote =
+    serviceWorkerState === 'inactive'
+      ? 'The install option needs the deployed HTTPS site. The local development server does not register the service worker.'
+      : serviceWorkerState === 'unsupported'
+        ? 'This browser does not support app installation. Use Chrome or Edge on desktop, or Safari on iPhone or iPad.'
+        : null
+
   return (
     <div className="install-prompt">
       <button
-        aria-expanded={ios ? showIosHelp : undefined}
-        aria-haspopup={ios ? 'dialog' : undefined}
+        aria-expanded={hasNativePrompt ? undefined : showHelp}
+        aria-haspopup={hasNativePrompt ? undefined : 'dialog'}
         aria-label="Install SolarFlow"
         className="install-button"
         disabled={installing}
@@ -141,9 +188,9 @@ export default function InstallPrompt() {
         </span>
       </button>
 
-      {showIosHelp ? (
+      {showHelp ? (
         <div
-          aria-label="Install SolarFlow on iPhone or iPad"
+          aria-label={ios ? 'Install SolarFlow on iPhone or iPad' : 'Install SolarFlow'}
           className="install-help"
           role="dialog"
         >
@@ -152,19 +199,46 @@ export default function InstallPrompt() {
             <button
               aria-label="Close install instructions"
               className="install-help-close"
-              onClick={() => setShowIosHelp(false)}
+              onClick={() => setShowHelp(false)}
               type="button"
             >
               ×
             </button>
           </div>
-          <ol>
-            <li>Open this page in Safari.</li>
-            <li>Tap the Share button.</li>
-            <li>
-              Choose <strong>Add to Home Screen</strong>.
-            </li>
-          </ol>
+
+          {ios ? (
+            <ol>
+              <li>Open this page in Safari.</li>
+              <li>Tap the Share button.</li>
+              <li>
+                Choose <strong>Add to Home Screen</strong>.
+              </li>
+            </ol>
+          ) : (
+            <>
+              <ol>
+                <li>
+                  <strong>Chrome or Edge:</strong> use the install icon in the
+                  address bar, or open the browser menu and choose{' '}
+                  <strong>Install SolarFlow</strong>.
+                </li>
+                <li>
+                  <strong>Android:</strong> open the browser menu and choose{' '}
+                  <strong>Install app</strong> or <strong>Add to Home screen</strong>.
+                </li>
+                <li>
+                  <strong>iPhone or iPad:</strong> open the site in Safari, tap
+                  Share, then <strong>Add to Home Screen</strong>.
+                </li>
+              </ol>
+              <p className="install-help-note">
+                Firefox desktop does not support installing web apps.
+              </p>
+              {serviceWorkerNote ? (
+                <p className="install-help-note">{serviceWorkerNote}</p>
+              ) : null}
+            </>
+          )}
         </div>
       ) : null}
     </div>

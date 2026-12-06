@@ -81,6 +81,13 @@
   color: var(--color-ink);
 }
 
+.install-help-note {
+  margin: 10px 0 0;
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 @media (max-width: 650px) {
   .install-button {
     padding: 7px;
