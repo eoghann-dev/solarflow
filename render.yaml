@@ -2,9 +2,11 @@
 #
 # Deploy from the repository root: Render reads this file, creates the
 # PostgreSQL database, the Express API web service, and the React static site.
-# The service names below determine the default onrender.com URLs used by the
-# CORS origin and VITE_API_URL values. Update both if you rename a service or
-# attach a custom domain. See docs/DEPLOYMENT.md for the full runbook.
+# The assigned onrender.com URLs feed the CORS origin and VITE_API_URL values.
+# The API service name was already taken, so Render assigned the suffixed URL
+# https://solarflow-api-r4aq.onrender.com. If you rename a service or attach a
+# custom domain, update both values to the actual URLs shown in the Render
+# dashboard. See docs/DEPLOYMENT.md for the full runbook.
 databases:
   - name: solarflow-db
     databaseName: solarflow
@@ -51,7 +53,7 @@ services:
     staticPublishPath: ./dist
     envVars:
       - key: VITE_API_URL
-        value: https://solarflow-api.onrender.com
+        value: https://solarflow-api-r4aq.onrender.com
     headers:
       - path: /*
         name: X-Content-Type-Options

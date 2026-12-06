@@ -124,7 +124,7 @@ DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/solarflow"
 
 Never commit environment files containing credentials or secrets.
 
-The client reads `VITE_API_URL` at build time. Leave it empty in development: Vite proxies `/api` to `http://localhost:3000`. In production, set it to the API origin only (for example `https://solarflow-api.onrender.com`), without an `/api` suffix or trailing slash.
+The client reads `VITE_API_URL` at build time. Leave it empty in development: Vite proxies `/api` to `http://localhost:3000`. In production, set it to the API origin only (for this deployment, `https://solarflow-api-r4aq.onrender.com`), without an `/api` suffix or trailing slash.
 
 `ADMIN_USERNAME` and `ADMIN_PASSWORD` are used only by the idempotent admin seed. After applying migrations, create the initial administrator with:
 
@@ -162,7 +162,7 @@ install dependencies -> prisma generate -> prisma migrate deploy -> npm run seed
 `npm run start:production` performs the migration, idempotent seed, and start steps. After a deploy, run the smoke check from `server/`:
 
 ```bash
-SMOKE_BASE_URL=https://solarflow-api.onrender.com \
+SMOKE_BASE_URL=https://solarflow-api-r4aq.onrender.com \
 ADMIN_USERNAME=admin \
 ADMIN_PASSWORD='<admin password>' \
 npm run smoke:deployment

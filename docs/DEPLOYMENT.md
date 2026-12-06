@@ -14,11 +14,18 @@ operate them.
 | Database | Render PostgreSQL `solarflow-db` | Managed PostgreSQL; `DATABASE_URL` is injected from the database connection string. |
 | Sessions | PostgreSQL `session` table | `connect-pg-simple` creates the table on first use; no MemoryStore in production. |
 
-The infrastructure is declared in [`render.yaml`](../render.yaml). Service names
-determine the default `onrender.com` URLs. If you rename a service or attach a
-custom domain, update **both** `CLIENT_ORIGIN` on the API and `VITE_API_URL` on
-the static site, then redeploy the static site so Vite embeds the new API URL at
-build time.
+The infrastructure is declared in [`render.yaml`](../render.yaml). Render derives
+each `onrender.com` URL from the service name, but if a name is already taken it
+assigns a suffixed URL instead. For this deployment the API resolved to
+`https://solarflow-api-r4aq.onrender.com` (the unsuffixed
+`solarflow-api.onrender.com` belongs to another account and is not part of this
+project). Always copy the URL shown in the Render dashboard.
+
+If you rename a service, confirm the assigned URL, or attach a custom domain,
+update **both** `CLIENT_ORIGIN` on the API and `VITE_API_URL` on the static site,
+then redeploy the static site so Vite embeds the new API URL at build time.
+Requests that reach the wrong host fail as a network/CORS error in the browser,
+so verify both values after any rename.
 
 ## Environment variables
 
@@ -43,7 +50,7 @@ silently allowing only `localhost`.
 
 | Variable | Required | Secret | Source / example | Purpose |
 |---|---|---|---|---|
-| `VITE_API_URL` | Yes in production | No | `https://solarflow-api.onrender.com` | API origin only. **No** `/api` suffix and no trailing slash. Vite embeds it at build time. |
+| `VITE_API_URL` | Yes in production | No | `https://solarflow-api-r4aq.onrender.com` | API origin only, as shown in the Render dashboard. **No** `/api` suffix and no trailing slash. Vite embeds it at build time. |
 
 Leave `VITE_API_URL` empty during local development; the Vite `/api` proxy
 forwards requests to `http://localhost:3000`.
@@ -61,7 +68,9 @@ Never commit `.env` files or credentials. `.env` is ignored in both packages,
    it in the team password manager.
 5. Confirm `CLIENT_ORIGIN` and `VITE_API_URL` match the final service URLs or
    custom domains, then trigger a static-site redeploy if you changed
-   `VITE_API_URL`.
+   `VITE_API_URL`. Check the exact URL in the Render dashboard: a service name
+   that is already taken gets a suffix, for example this project's API runs at
+   `https://solarflow-api-r4aq.onrender.com`.
 6. Wait for the API health check to pass and for the first static build to
    finish.
 7. Run the deployment smoke test against the API (see below).
@@ -125,7 +134,7 @@ Run the committed smoke script against a deployed API:
 
 ```bash
 cd server
-SMOKE_BASE_URL=https://solarflow-api.onrender.com \
+SMOKE_BASE_URL=https://solarflow-api-r4aq.onrender.com \
 ADMIN_USERNAME=admin \
 ADMIN_PASSWORD='<the deployed admin password>' \
 npm run smoke:deployment
@@ -135,7 +144,7 @@ PowerShell:
 
 ```powershell
 cd server
-$env:SMOKE_BASE_URL = "https://solarflow-api.onrender.com"
+$env:SMOKE_BASE_URL = "https://solarflow-api-r4aq.onrender.com"
 $env:ADMIN_USERNAME = "admin"
 $env:ADMIN_PASSWORD = "<the deployed admin password>"
 npm run smoke:deployment
@@ -255,8 +264,8 @@ new database, then swap `DATABASE_URL`; never restore over the live database.
 
 | Symptom | Check |
 |---|---|
-| Browser says the API is unreachable | `VITE_API_URL` must be the exact API origin (HTTPS, no `/api`, no trailing slash); redeploy the static site after changing it. |
-| CORS error in the browser | `CLIENT_ORIGIN` must exactly match the browser origin (scheme, host, port, no trailing slash). |
+| Browser says the API is unreachable | `VITE_API_URL` must be the exact API origin shown in the Render dashboard (HTTPS, no `/api`, no trailing slash); redeploy the static site after changing it. A renamed or colliding service may have a suffixed URL such as `https://solarflow-api-r4aq.onrender.com`. |
+| CORS error in the browser | `CLIENT_ORIGIN` must exactly match the browser origin (scheme, host, port, no trailing slash). Also verify `VITE_API_URL` points at this project's API, not a same-named service owned by another account. |
 | Login succeeds but the next request is `401` | The browser must call HTTPS in production; secure cookies are not sent over HTTP. Check the Render custom domain/proxy. |
 | API returns `502` after idle | Render free services spin down; the first request wakes the service. Retry after the cold start. |
 | Deploy fails at `prisma migrate deploy` | Check `DATABASE_URL`, database status, migration logs, and whether a prior migration failed. Restore before retrying a partially applied migration. |
