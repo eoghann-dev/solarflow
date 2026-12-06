@@ -1,6 +1,8 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import './pwa/installPrompt.js'
+import { registerServiceWorker } from './pwa/registerServiceWorker.js'
 import App from './app/App.jsx'
 import './styles/index.css'
 
@@ -15,3 +17,5 @@ createRoot(rootElement).render(
     <App />
   </StrictMode>,
 )
+
+registerServiceWorker()

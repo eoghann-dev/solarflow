@@ -172,6 +172,24 @@ npm run smoke:deployment
 
 Start the frontend and backend using the development scripts configured in their respective `package.json` files.
 
+### PWA and offline behavior
+
+The client is installable on desktop and mobile:
+
+- `client/public/manifest.webmanifest` defines the app name, icons, theme color, and `standalone` display mode.
+- `client/public/sw.js` is registered in production builds only. It caches the HTML shell, icons, manifest, and Vite's hashed `/assets` files, and serves `client/public/offline.html` when a navigation cannot reach the server.
+- The service worker deliberately never intercepts or caches `/api/*`, so authentication, session cookies, and live business data keep their existing behavior.
+
+Use the **Install** button in the app top bar on Chrome, Edge, and Android. On iPhone or iPad, open the site in Safari and choose **Share → Add to Home Screen**. To test the production behavior locally:
+
+```bash
+cd client
+npm run build
+npm run preview
+```
+
+Bump `CACHE_VERSION` in `client/public/sw.js` whenever the precache list or offline page changes so the old cache set is removed on activation.
+
 ## Project Status
 
 **Currently in development.**

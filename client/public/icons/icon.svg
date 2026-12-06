@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="SolarFlow">
+  <rect x="32" y="32" width="448" height="448" rx="96" fill="#143d2d"/>
+  <circle cx="256" cy="192" r="80" fill="#e6a14e"/>
+  <path d="M112 336h288l-48 96H160z" fill="#7fd1a3"/>
+  <path d="M192 256h128v48H192z" fill="#dcefe4"/>
+</svg>

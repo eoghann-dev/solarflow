@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { useAuth } from '../app/useAuth.js'
+import InstallPrompt from './InstallPrompt.jsx'
 import WarrantyAlertsIndicator from './WarrantyAlertsIndicator.jsx'
 
 const navigation = [
@@ -105,6 +106,7 @@ export default function AppShell() {
             <strong>{section}</strong>
           </div>
           <div className="topbar-actions">
+            <InstallPrompt />
             <WarrantyAlertsIndicator />
             <div className="user-menu">
               <button

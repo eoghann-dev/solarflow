@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 
 import LoadingState from '../components/LoadingState.jsx'
+import InstallPrompt from '../components/InstallPrompt.jsx'
 import { useAuth } from '../app/useAuth.js'
 
 export default function LoginPage() {
@@ -108,6 +109,10 @@ export default function LoginPage() {
           <p className="login-hint">
             Access is limited to the business owner. There is no self-registration.
           </p>
+
+          <div className="login-install">
+            <InstallPrompt />
+          </div>
         </div>
       </section>
     </main>

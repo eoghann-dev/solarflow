@@ -1,0 +1,101 @@
+.install-prompt {
+  position: relative;
+}
+
+.login-install {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.install-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border: 1px solid #cfe4d8;
+  border-radius: 9px;
+  background: #f6fbf8;
+  color: #236b49;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.install-button:hover {
+  border-color: #b8d8c6;
+  background: var(--color-brand-soft);
+}
+
+.install-button svg {
+  flex: 0 0 auto;
+}
+
+.install-help {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 30;
+  width: min(280px, calc(100vw - 32px));
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  box-shadow: 0 16px 40px #143d2d24;
+}
+
+.install-help-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.install-help-header strong {
+  color: var(--color-heading);
+  font-size: 13px;
+}
+
+.install-help-close {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-muted);
+  font-size: 20px;
+  line-height: 1;
+}
+
+.install-help-close:hover {
+  background: #f2f7f4;
+}
+
+.install-help ol {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.install-help ol strong {
+  color: var(--color-ink);
+}
+
+@media (max-width: 650px) {
+  .install-button {
+    padding: 7px;
+  }
+
+  .install-button-label {
+    display: none;
+  }
+
+  .install-help {
+    position: fixed;
+    top: auto;
+    right: 18px;
+    bottom: 18px;
+    left: 18px;
+    width: auto;
+  }
+}

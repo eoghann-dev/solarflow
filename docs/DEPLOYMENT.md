@@ -151,6 +151,14 @@ npm start
 - **Errors** do not leak stack traces or internal messages in production.
 - **PDF** downloads are authenticated and generated from stored document
   snapshots.
+- **PWA** assets are plain files in `client/public`, so they publish with the
+  static site without an extra service. `/sw.js`, `/index.html`, and
+  `/manifest.webmanifest` are sent with `Cache-Control: no-cache` in
+  `render.yaml`; Render serves files before applying the SPA rewrite, so the
+  service worker and manifest are not replaced by `index.html`. The service
+  worker never caches `/api/*`. If a release changes the precache list or
+  `offline.html`, bump `CACHE_VERSION` in `client/public/sw.js` so clients drop
+  the previous cache set on activation.
 
 ## Smoke test
 
